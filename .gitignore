@@ -1,0 +1,18 @@
+# Compiled binaries and build outputs
+build/
+bin/
+obj/
+*.exe
+*.dll
+*.pdb
+
+# Logs and diagnostic traces
+*.log
+*.etl
+*.csv
+
+# IDE / editor files
+.vs/
+.vscode/
+*.user
+*.suo
