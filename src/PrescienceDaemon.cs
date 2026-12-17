@@ -11,98 +11,6 @@ using Microsoft.Win32;
 
 namespace Prescience.Daemon
 {
-    internal static class Program
-    {
-        private const string MutexName = @"Local\PrescienceDaemon_Mutex";
-
-        [STAThread]
-        private static int Main(string[] args)
-        {
-            bool dryRun = false;
-            bool skipPowerConfig = false;
-            string logPath = null;
-
-            for (int i = 0; i < args.Length; i++)
-            {
-                string arg = args[i];
-                if (string.Equals(arg, "--dry-run", StringComparison.OrdinalIgnoreCase))
-                {
-                    dryRun = true;
-                }
-                else if (string.Equals(arg, "--skip-power-config", StringComparison.OrdinalIgnoreCase))
-                {
-                    skipPowerConfig = true;
-                }
-                else if (string.Equals(arg, "--log", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length)
-                {
-                    logPath = args[++i];
-                }
-            }
-
-            bool createdNew;
-            using (var mutex = new Mutex(false, MutexName, out createdNew))
-            {
-                if (!createdNew)
-                {
-                    return 0;
-                }
-
-                if (!skipPowerConfig)
-                {
-                    ConfigurePowerPlan(logPath);
-                }
-
-                using (var monitor = new PrescienceMonitor(dryRun, logPath))
-                {
-                    monitor.Log("Monitoring lid switch and presence overrides" + (dryRun ? " (dry-run)" : "") + ".");
-                    Application.Run();
-                    monitor.Log("Prescience daemon stopped.");
-                }
-            }
-
-            return 0;
-        }
-
-        private static void ConfigurePowerPlan(string logPath)
-        {
-            string[][] commands = new[]
-            {
-                new[] { "/setacvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", "0" },
-                new[] { "/setdcvalueindex", "SCHEME_CURRENT", "SUB_BUTTONS", "LIDACTION", "0" },
-                new[] { "/setactive", "SCHEME_CURRENT" }
-            };
-
-            foreach (string[] cmdArgs in commands)
-            {
-                try
-                {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = "powercfg.exe",
-                        Arguments = string.Join(" ", cmdArgs),
-                        CreateNoWindow = true,
-                        UseShellExecute = false
-                    };
-                    using (var proc = Process.Start(psi))
-                    {
-                        if (proc != null)
-                        {
-                            proc.WaitForExit(5000);
-                            if (proc.ExitCode != 0)
-                            {
-                                PrescienceMonitor.WriteLog(logPath, "powercfg " + psi.Arguments + " exited with code " + proc.ExitCode);
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    PrescienceMonitor.WriteLog(logPath, "powercfg error: " + ex.Message);
-                }
-            }
-        }
-    }
-
     internal sealed class PrescienceMonitor : NativeWindow, IDisposable
     {
         private const int WM_POWERBROADCAST = 0x0218;
@@ -188,6 +96,7 @@ namespace Prescience.Daemon
         private const string BlocklistPath = @"C:\ProgramData\Prescience\disable_autolock_apps.txt";
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
         private const string VlsPluggedInKey = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor\UserSettings\PluggedIn";
+        private const string PrescienceKey = @"SOFTWARE\Prescience";
 
         private IntPtr _notifyHandle;
         private int? _lastState;
@@ -198,7 +107,32 @@ namespace Prescience.Daemon
         private string _activeBlocklistPath;
         private readonly List<string> _blocklistApps = new List<string>();
         private bool _holdingDisplayRequired;
+        private bool _manualPause;
+        private string _pauseReason;
         private static readonly object LogSync = new object();
+
+        public event Action<bool, string> StatusChanged;
+
+        public bool ManualPause
+        {
+            get { return _manualPause; }
+        }
+
+        public bool IsAutoLockPaused
+        {
+            get { return _holdingDisplayRequired; }
+        }
+
+        public string PauseReason
+        {
+            get { return _pauseReason; }
+        }
+
+        public void SetManualPause(bool paused)
+        {
+            _manualPause = paused;
+            EvaluateAutoLockSuppression();
+        }
 
         public PrescienceMonitor(bool dryRun, string logPath)
         {
@@ -244,20 +178,25 @@ namespace Prescience.Daemon
 
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var loaded = new List<string>();
-            foreach (string rawLine in File.ReadAllLines(sourcePath, Encoding.UTF8))
+            using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(fs, Encoding.UTF8))
             {
-                string line = rawLine.Trim();
-                if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                string rawLine;
+                while ((rawLine = reader.ReadLine()) != null)
                 {
-                    continue;
-                }
-                if (line.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                {
-                    line = line.Substring(0, line.Length - 4).Trim();
-                }
-                if (line.Length > 0 && seen.Add(line))
-                {
-                    loaded.Add(line);
+                    string line = rawLine.Trim();
+                    if (line.Length == 0 || line.StartsWith("#", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+                    if (line.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        line = line.Substring(0, line.Length - 4).Trim();
+                    }
+                    if (line.Length > 0 && seen.Add(line))
+                    {
+                        loaded.Add(line);
+                    }
                 }
             }
 
@@ -267,18 +206,18 @@ namespace Prescience.Daemon
             _activeBlocklistPath = sourcePath;
         }
 
-        private static bool IsDisableOnExternalMonitorEnabled()
+        private static int ReadRegistryDword(string subKey, string valueName, int fallback)
         {
             try
             {
-                using (RegistryKey key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(VlsPluggedInKey))
+                using (RegistryKey key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(subKey, false))
                 {
                     if (key != null)
                     {
-                        object val = key.GetValue("EnableWithExternalMonitor");
-                        if (val != null && Convert.ToInt32(val) == 0)
+                        object val = key.GetValue(valueName);
+                        if (val != null)
                         {
-                            return true;
+                            return Convert.ToInt32(val);
                         }
                     }
                 }
@@ -287,7 +226,17 @@ namespace Prescience.Daemon
             {
                 // Ignore registry read failures.
             }
-            return false;
+            return fallback;
+        }
+
+        private static bool IsDisableOnExternalMonitorEnabled()
+        {
+            return ReadRegistryDword(VlsPluggedInKey, "EnableWithExternalMonitor", 1) == 0;
+        }
+
+        private static bool IsDisableLidLockOnExternalMonitorEnabled()
+        {
+            return ReadRegistryDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0;
         }
 
         private static bool HasExternalMonitorConnected()
@@ -345,23 +294,32 @@ namespace Prescience.Daemon
                 bool shouldHold = false;
                 string reason = null;
 
-                foreach (string appName in _blocklistApps)
+                if (_manualPause)
                 {
-                    Process[] procs = Process.GetProcessesByName(appName);
-                    try
+                    shouldHold = true;
+                    reason = "manual";
+                }
+
+                if (!shouldHold)
+                {
+                    foreach (string appName in _blocklistApps)
                     {
-                        if (procs.Length > 0)
+                        Process[] procs = Process.GetProcessesByName(appName);
+                        try
                         {
-                            shouldHold = true;
-                            reason = "blocklisted app running (" + appName + ")";
-                            break;
+                            if (procs.Length > 0)
+                            {
+                                shouldHold = true;
+                                reason = "app: " + appName;
+                                break;
+                            }
                         }
-                    }
-                    finally
-                    {
-                        foreach (Process p in procs)
+                        finally
                         {
-                            p.Dispose();
+                            foreach (Process p in procs)
+                            {
+                                p.Dispose();
+                            }
                         }
                     }
                 }
@@ -369,20 +327,38 @@ namespace Prescience.Daemon
                 if (!shouldHold && IsDisableOnExternalMonitorEnabled() && HasExternalMonitorConnected())
                 {
                     shouldHold = true;
-                    reason = "external monitor connected";
+                    reason = "external monitor";
                 }
+
+                bool stateChanged = (shouldHold != _holdingDisplayRequired) || !string.Equals(reason, _pauseReason, StringComparison.Ordinal);
 
                 if (shouldHold && !_holdingDisplayRequired)
                 {
                     SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED);
                     _holdingDisplayRequired = true;
+                    _pauseReason = reason;
                     Log("Auto-lock paused (" + reason + ").");
+                }
+                else if (shouldHold && _holdingDisplayRequired && stateChanged)
+                {
+                    _pauseReason = reason;
+                    Log("Auto-lock pause reason changed (" + reason + ").");
                 }
                 else if (!shouldHold && _holdingDisplayRequired)
                 {
                     SetThreadExecutionState(ES_CONTINUOUS);
                     _holdingDisplayRequired = false;
+                    _pauseReason = null;
                     Log("Auto-lock resumed.");
+                }
+
+                if (stateChanged)
+                {
+                    Action<bool, string> handler = StatusChanged;
+                    if (handler != null)
+                    {
+                        handler(_holdingDisplayRequired, _pauseReason);
+                    }
                 }
             }
             catch
@@ -463,7 +439,11 @@ namespace Prescience.Daemon
 
             if (previous != 0 && state == 0)
             {
-                if (_dryRun)
+                if (IsDisableLidLockOnExternalMonitorEnabled() && HasExternalMonitorConnected())
+                {
+                    Log((_dryRun ? "[DryRun] " : "") + "Lid closed with external monitor connected -> skipping LockWorkStation().");
+                }
+                else if (_dryRun)
                 {
                     Log("[DryRun] Lid closed -> skipping LockWorkStation().");
                 }

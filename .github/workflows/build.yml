@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
@@ -29,9 +29,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: prescience-windows-x64
-          path: |
-            build/PrescienceDaemon.exe
-            build/PrescienceConfig.exe
+          path: build/Prescience.exe
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -47,7 +45,6 @@ jobs:
             exit 0
           }
           gh release create "$env:GITHUB_REF_NAME" `
-            build/PrescienceDaemon.exe `
-            build/PrescienceConfig.exe `
+            build/Prescience.exe `
             --title "$env:GITHUB_REF_NAME" `
             --generate-notes

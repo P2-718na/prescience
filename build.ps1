@@ -1,15 +1,16 @@
 <#
 .SYNOPSIS
-    Builds PrescienceDaemon.exe and PrescienceConfig.exe into .\build\,
-    and optionally installs or uninstalls PrescienceDaemon.exe in shell:startup.
+    Builds Prescience.exe into .\build\, and optionally installs or uninstalls
+    Prescience.exe in shell:startup.
 
 .PARAMETER InstallDaemon
-    Stops any running PrescienceDaemon / legacy LockOnLidClose instances,
-    removes legacy LockOnLidClose.exe from shell:startup, copies
-    build\PrescienceDaemon.exe to shell:startup, and starts it (unless -NoStart).
+    Stops any running Prescience / legacy PrescienceDaemon / LockOnLidClose instances,
+    removes legacy executables from shell:startup, copies build\Prescience.exe to
+    shell:startup, and starts it (unless -NoStart).
 
 .PARAMETER UninstallDaemon
-    Stops PrescienceDaemon (and legacy LockOnLidClose) and removes them from shell:startup.
+    Stops Prescience (and legacy PrescienceDaemon / LockOnLidClose) and removes them
+    from shell:startup.
 
 .PARAMETER NoStart
     With -InstallDaemon, installs to shell:startup without launching immediately.
@@ -25,11 +26,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $startupDir = [Environment]::GetFolderPath("Startup")
-$startupDaemon = Join-Path $startupDir "PrescienceDaemon.exe"
+$startupExe = Join-Path $startupDir "Prescience.exe"
+$legacyDaemonExe = Join-Path $startupDir "PrescienceDaemon.exe"
 $legacyStartupDaemon = Join-Path $startupDir "LockOnLidClose.exe"
 
 function Stop-RunningDaemons {
-    foreach ($procName in @("PrescienceDaemon", "LockOnLidClose")) {
+    foreach ($procName in @("Prescience", "PrescienceDaemon", "LockOnLidClose")) {
         Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object {
             Stop-Process -Id $_.Id -Force
             Write-Host "Stopped $procName.exe (PID $($_.Id))."
@@ -39,7 +41,7 @@ function Stop-RunningDaemons {
 
 if ($UninstallDaemon) {
     Stop-RunningDaemons
-    foreach ($path in @($startupDaemon, $legacyStartupDaemon)) {
+    foreach ($path in @($startupExe, $legacyDaemonExe, $legacyStartupDaemon)) {
         if (Test-Path -LiteralPath $path) {
             Remove-Item -LiteralPath $path -Force
             Write-Host "Removed $path"
@@ -61,47 +63,43 @@ if (-not (Test-Path -LiteralPath $buildDir)) {
     New-Item -ItemType Directory -Path $buildDir | Out-Null
 }
 
+$programSource = Join-Path $srcDir "Program.cs"
 $daemonSource = Join-Path $srcDir "PrescienceDaemon.cs"
-$daemonExe = Join-Path $buildDir "PrescienceDaemon.exe"
 $configSource = Join-Path $srcDir "PrescienceConfig.cs"
-$configManifest = Join-Path $srcDir "PrescienceConfig.manifest"
-$configExe = Join-Path $buildDir "PrescienceConfig.exe"
-
-& $csc /nologo /target:winexe /optimize+ `
-    /reference:System.Windows.Forms.dll `
-    "/out:$daemonExe" `
-    "$daemonSource"
-if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile PrescienceDaemon.cs (exit code $LASTEXITCODE)."
-}
+$manifest = Join-Path $srcDir "Prescience.manifest"
+$iconPath = Join-Path $PSScriptRoot "assets\prescience.ico"
+$outExe = Join-Path $buildDir "Prescience.exe"
 
 & $csc /nologo /target:winexe /optimize+ `
     /reference:System.Windows.Forms.dll `
     /reference:System.Drawing.dll `
     /reference:System.ServiceProcess.dll `
-    "/win32manifest:$configManifest" `
-    "/out:$configExe" `
+    "/win32manifest:$manifest" `
+    "/win32icon:$iconPath" `
+    "/out:$outExe" `
+    "$programSource" `
+    "$daemonSource" `
     "$configSource"
 if ($LASTEXITCODE -ne 0) {
-    throw "Failed to compile PrescienceConfig.cs (exit code $LASTEXITCODE)."
+    throw "Failed to compile Prescience.exe (exit code $LASTEXITCODE)."
 }
 
-foreach ($artifact in @($daemonExe, $configExe)) {
-    $sizeKB = [Math]::Round((Get-Item -LiteralPath $artifact).Length / 1KB, 1)
-    Write-Host "Built: $artifact ($sizeKB KB)"
-}
+$sizeKB = [Math]::Round((Get-Item -LiteralPath $outExe).Length / 1KB, 1)
+Write-Host "Built: $outExe ($sizeKB KB)"
 
 if ($InstallDaemon) {
     Stop-RunningDaemons
-    if (Test-Path -LiteralPath $legacyStartupDaemon) {
-        Remove-Item -LiteralPath $legacyStartupDaemon -Force
-        Write-Host "Removed legacy startup executable: $legacyStartupDaemon"
+    foreach ($legacyPath in @($legacyDaemonExe, $legacyStartupDaemon)) {
+        if (Test-Path -LiteralPath $legacyPath) {
+            Remove-Item -LiteralPath $legacyPath -Force
+            Write-Host "Removed legacy startup executable: $legacyPath"
+        }
     }
-    Copy-Item -LiteralPath $daemonExe -Destination $startupDaemon -Force
-    Write-Host "Installed daemon to: $startupDaemon"
+    Copy-Item -LiteralPath $outExe -Destination $startupExe -Force
+    Write-Host "Installed Prescience to: $startupExe"
 
     if (-not $NoStart) {
-        Start-Process -FilePath $startupDaemon
-        Write-Host "Started PrescienceDaemon.exe in the background."
+        Start-Process -FilePath $startupExe
+        Write-Host "Started Prescience.exe in the background."
     }
 }

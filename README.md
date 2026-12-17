@@ -1,77 +1,102 @@
-# Prescience
+# <img src="assets/prescience.png" alt="Prescience icon" width="36" align="absmiddle" /> Prescience
 
 > *"Prescience"* — a lightweight Windows toolkit to control ThinkPad presence-sensing and lid-close workstation auto-locking.
 
-Prescience pairs two small, zero-dependency .NET Framework 4 Windows executables:
+Prescience compiles into a single, zero-dependency .NET Framework 4 Windows executable (**`Prescience.exe`**) with two modes:
 
-1. **`PrescienceDaemon.exe`** — A windowless background user-session daemon (`shell:startup`) that:
-   - Locks Windows immediately (`LockWorkStation()`) when the laptop lid closes instead of putting the system to sleep (`LIDACTION = 0`).
-   - Adds presence-based screen locking rules that Lenovo/Elliptic Labs' built-in Virtual Lock Sensor (`EllipticVLS`) misses:
-     - Enables auto-lock when running on AC power.
+1. **Background Tray Daemon (`Prescience.exe` in `shell:startup`)** — Runs unprivileged in the user session with a system tray icon:
+   - **Lid Closing:** Locks Windows immediately (`LockWorkStation()`) when the laptop lid closes instead of putting the system to sleep (`LIDACTION = 0`), with an option to skip locking when an external monitor is connected (clamshell mode).
+   - **Presence Sensing:** Adds rules that Lenovo/Elliptic Labs' built-in Virtual Lock Sensor (`EllipticVLS`) misses:
+     - Allows auto-lock when running on AC power and when Sleep is set to `"Never"`.
      - Pauses auto-lock while any user-specified app is running.
      - Pauses auto-lock when an external monitor is connected (including Duplicate/Mirror and Second-Screen-Only settings).
+   - **Tray Icon:** Left-click (or right-click → **Open Configuration...**) to launch the elevated configuration window; also provides a manual **Pause Auto-Lock** toggle, live status display, and **Exit**.
 
-2. **`PrescienceConfig.exe`** — An elevated WinForms configuration utility (`requireAdministrator`) for:
-   - Editing `EllipticVLS` away lock timeouts (`LockScreenTimeout`) and dim durations (`DimDuration`) for Plugged In (AC) and On Battery (DC).
-   - Allowing presence lock when Windows Sleep is set to `"Never"` (`AllowLeaveWhenSystemTimerDisabled`).
-   - Toggling auto-lock suppression when an external monitor is connected (`EnableWithExternalMonitor`).
-   - Managing `powercfg /requestsoverride PROCESS <exe> DISPLAY` entries so apps holding display wake requests (e.g. Electron apps) don't unintentionally block presence locking.
-   - Managing the list of apps that pause auto-lock while running (`C:\ProgramData\Prescience\disable_autolock_apps.txt`).
+2. **Configuration Utility (`Prescience.exe --config`)** — Self-elevates via UAC (`runas`) and can run concurrently alongside the tray daemon, organized into **Presence Sensing** and **Lid Closing** sections:
+   - **Presence Sensing:** Editing `EllipticVLS` away lock timeouts (`LockScreenTimeout`) and dim durations (`DimDuration`) for Plugged In (AC) and On Battery (DC); allowing presence lock when Sleep is `"Never"` (`AllowLeaveWhenSystemTimerDisabled`); toggling presence auto-lock suppression on external monitors (`EnableWithExternalMonitor`); managing `powercfg /requestsoverride PROCESS <exe> DISPLAY` entries; and managing `C:\ProgramData\Prescience\disable_autolock_apps.txt`.
+   - **Lid Closing:** Toggling whether lid-close workstation locking is disabled when an external monitor is connected.
 
 ---
 
 ## Requirements
 
 - Windows 10 or Windows 11 (x64)
-- .NET Framework 4.x (built into Windows; `csc.exe` under `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\`)
+- .NET Framework 4.x (built into Windows)
 - For presence-sensing settings: Lenovo ThinkPad with **Elliptic Labs Virtual Lock Sensor** (`EllipticVLS` / `EllipticHPDService`)
 
 ---
 
-## Building
+## Installing
 
-No Visual Studio or SDK installation is required — everything compiles directly with Windows' built-in .NET Framework 4 C# compiler (`csc.exe`).
+### Option 1: Download Prebuilt Release
+
+1. Download `Prescience.exe` from the [GitHub Releases](https://github.com/P2-718na/prescience/releases) page.
+2. Press `Win+R`, type `shell:startup`, and press Enter to open your Windows Startup folder.
+   *(If upgrading from an older version, exit and delete any legacy `PrescienceDaemon.exe` or `LockOnLidClose.exe` from this folder.)*
+3. Move `Prescience.exe` into the Startup folder and double-click it to start the tray daemon.
+
+### Option 2: Build from Source
+
+No Visual Studio or SDK installation is required — everything compiles directly with Windows' built-in .NET Framework 4 C# compiler (`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`).
 
 ```powershell
-# Compile both executables into .\build\
+# Compile Prescience.exe into .\build\
 .\build.ps1
-```
 
-Outputs:
-- `build\PrescienceDaemon.exe`
-- `build\PrescienceConfig.exe`
-
-### Installing & Managing the Startup Daemon
-
-```powershell
-# Build, remove any legacy LockOnLidClose.exe, copy PrescienceDaemon.exe to shell:startup, and start it
+# Build, remove any legacy PrescienceDaemon.exe / LockOnLidClose.exe, copy Prescience.exe to shell:startup, and start it
 .\build.ps1 -InstallDaemon
 
 # Build and install to shell:startup without starting immediately
 .\build.ps1 -InstallDaemon -NoStart
+```
 
-# Stop PrescienceDaemon.exe and remove it from shell:startup
+Build output: `build\Prescience.exe`.
+
+---
+
+## Uninstalling
+
+### Prebuilt Release
+
+1. Right-click the **Prescience** icon in the system tray and click **Exit**.
+2. Press `Win+R`, run `shell:startup`, and delete `Prescience.exe`.
+3. *(Optional)* Remove saved app blocklists/settings by deleting `C:\ProgramData\Prescience\` and the `HKLM\SOFTWARE\Prescience` registry key.
+
+### From Source
+
+```powershell
+# Stop Prescience.exe and remove it from shell:startup
 .\build.ps1 -UninstallDaemon
 ```
 
-### Daemon CLI Flags
+---
 
-`PrescienceDaemon.exe` supports optional flags for testing/debugging:
+## Usage
+
+1. Start `Prescience.exe` (via `shell:startup` or double-clicking it).
+2. Left-click the **Prescience** icon in the system tray (or run `Prescience.exe --config`) and accept the UAC prompt.
+3. Adjust timings, checkboxes, and app lists as desired, then click **Save All & Restart Sensor**.
+
+### CLI Flags
+
+`Prescience.exe` supports the following optional flags:
 
 ```powershell
-.\build\PrescienceDaemon.exe --dry-run --skip-power-config --log .\daemon.log
+# Open the configuration GUI directly (prompts for UAC if not already elevated)
+.\build\Prescience.exe --config
+
+# Run the daemon in dry-run test mode with logging
+.\build\Prescience.exe --dry-run --skip-power-config --log .\daemon.log
 ```
 
+- `--config`: Opens the configuration window (auto-elevates via UAC; if the daemon is already running and you launch `Prescience.exe` with no arguments, it also opens the configuration window).
 - `--dry-run`: Logs lid transitions without calling `LockWorkStation()`.
 - `--skip-power-config`: Skips applying `powercfg` `LIDACTION = 0` on startup.
 - `--log <path>`: Appends timestamped status and state transitions to `<path>`.
 
 ---
 
-## Usage
+## Documentation & License
 
-1. Run `.\build.ps1 -InstallDaemon` once to build both binaries and register `PrescienceDaemon.exe` in `shell:startup`.
-2. Launch `.\build\PrescienceConfig.exe` (accept the UAC prompt).
-3. Adjust timings, checkboxes, and app lists as desired, then click **Save All & Restart Sensor**.
-
-See [MAINTAINERS.md](MAINTAINERS.md) for architecture details, registry/sensor findings, and guidance on extending Prescience.
+- Architecture details, registry/sensor findings, and extension notes: [MAINTAINERS.md](MAINTAINERS.md)
+- License: GNU Affero General Public License v3.0 (AGPL-3.0) — see [LICENSE](LICENSE).

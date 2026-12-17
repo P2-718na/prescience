@@ -9,24 +9,19 @@ using Microsoft.Win32;
 
 namespace Prescience.Config
 {
-    internal static class Program
-    {
-        [STAThread]
-        private static void Main()
-        {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new MainForm());
-        }
-    }
-
     internal sealed class MainForm : Form
     {
+        public const string WindowTitle = "Prescience — Presence & Lid Lock Config";
+
         private const string SoftwareBase = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor";
         private const string ServiceBase = @"SYSTEM\CurrentControlSet\Services\EllipticVLS";
+        private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const string BlocklistPath = @"C:\ProgramData\Prescience\disable_autolock_apps.txt";
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
         private const string ServiceName = "EllipticVLS";
+
+        private IntPtr _iconHandle;
+        private Icon _formIcon;
 
         private NumericUpDown _numAcLock;
         private NumericUpDown _numAcDim;
@@ -35,6 +30,7 @@ namespace Prescience.Config
 
         private CheckBox _chkAllowSleepNever;
         private CheckBox _chkDisableOnExtMonitor;
+        private CheckBox _chkDisableLidLockOnExtMonitor;
 
         private ListBox _lstOverrides;
         private ComboBox _cmbProcessInput;
@@ -44,38 +40,58 @@ namespace Prescience.Config
 
         public MainForm()
         {
-            Text = "Prescience — Presence & Lid Lock Config";
+            Text = WindowTitle;
+            _formIcon = AppIcon.Create(32, out _iconHandle);
+            Icon = _formIcon;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(470, 684);
+            ClientSize = new Size(490, 676);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildUi();
             LoadState();
         }
 
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_formIcon != null)
+                {
+                    _formIcon.Dispose();
+                    _formIcon = null;
+                }
+                if (_iconHandle != IntPtr.Zero)
+                {
+                    AppIcon.Destroy(_iconHandle);
+                    _iconHandle = IntPtr.Zero;
+                }
+            }
+            base.Dispose(disposing);
+        }
+
         private void BuildUi()
         {
-            // 1. Timings Group
+            // 1. Presence Sensing — Lock Timings
             var grpTimings = new GroupBox
             {
-                Text = "Lock Timings (seconds)",
-                Location = new Point(12, 12),
-                Size = new Size(446, 96)
+                Text = "Presence Sensing — Lock Timings (seconds)",
+                Location = new Point(12, 10),
+                Size = new Size(466, 88)
             };
 
-            var lblAc = new Label { Text = "Plugged In (AC):", Location = new Point(14, 28), AutoSize = true };
-            var lblAcLock = new Label { Text = "Away timeout:", Location = new Point(128, 28), AutoSize = true };
-            _numAcLock = new NumericUpDown { Location = new Point(218, 25), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblAcDim = new Label { Text = "Dim duration:", Location = new Point(290, 28), AutoSize = true };
-            _numAcDim = new NumericUpDown { Location = new Point(374, 25), Width = 56, Minimum = 1, Maximum = 300, Value = 5 };
+            var lblAc = new Label { Text = "Plugged In (AC):", Location = new Point(14, 24), AutoSize = true };
+            var lblAcLock = new Label { Text = "Away timeout:", Location = new Point(134, 24), AutoSize = true };
+            _numAcLock = new NumericUpDown { Location = new Point(226, 21), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
+            var lblAcDim = new Label { Text = "Dim duration:", Location = new Point(302, 24), AutoSize = true };
+            _numAcDim = new NumericUpDown { Location = new Point(388, 21), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
 
-            var lblDc = new Label { Text = "On Battery (DC):", Location = new Point(14, 60), AutoSize = true };
-            var lblDcLock = new Label { Text = "Away timeout:", Location = new Point(128, 60), AutoSize = true };
-            _numDcLock = new NumericUpDown { Location = new Point(218, 57), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblDcDim = new Label { Text = "Dim duration:", Location = new Point(290, 60), AutoSize = true };
-            _numDcDim = new NumericUpDown { Location = new Point(374, 57), Width = 56, Minimum = 1, Maximum = 300, Value = 5 };
+            var lblDc = new Label { Text = "On Battery (DC):", Location = new Point(14, 54), AutoSize = true };
+            var lblDcLock = new Label { Text = "Away timeout:", Location = new Point(134, 54), AutoSize = true };
+            _numDcLock = new NumericUpDown { Location = new Point(226, 51), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
+            var lblDcDim = new Label { Text = "Dim duration:", Location = new Point(302, 54), AutoSize = true };
+            _numDcDim = new NumericUpDown { Location = new Point(388, 51), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
 
             grpTimings.Controls.AddRange(new Control[]
             {
@@ -83,56 +99,73 @@ namespace Prescience.Config
                 lblDc, lblDcLock, _numDcLock, lblDcDim, _numDcDim
             });
 
-            // 2. Behavior Tweaks Group
-            var grpTweak = new GroupBox
+            // 2. Presence Sensing — Behavior
+            var grpPresenceBehavior = new GroupBox
             {
-                Text = "Behavior Tweaks",
-                Location = new Point(12, 116),
-                Size = new Size(446, 84)
+                Text = "Presence Sensing — Behavior",
+                Location = new Point(12, 104),
+                Size = new Size(466, 76)
             };
 
             _chkAllowSleepNever = new CheckBox
             {
                 Text = "Allow presence lock when Sleep is set to 'Never'",
-                Location = new Point(14, 24),
-                Size = new Size(416, 24)
+                Location = new Point(14, 22),
+                Size = new Size(438, 22)
             };
 
             _chkDisableOnExtMonitor = new CheckBox
             {
-                Text = "Disable auto-lock when an external monitor is connected",
-                Location = new Point(14, 52),
-                Size = new Size(416, 24)
+                Text = "Disable presence auto-lock when an external monitor is connected",
+                Location = new Point(14, 46),
+                Size = new Size(438, 22)
             };
 
-            grpTweak.Controls.Add(_chkAllowSleepNever);
-            grpTweak.Controls.Add(_chkDisableOnExtMonitor);
+            grpPresenceBehavior.Controls.Add(_chkAllowSleepNever);
+            grpPresenceBehavior.Controls.Add(_chkDisableOnExtMonitor);
 
-            // 3. Powercfg Display Request Overrides Group
+            // 3. Lid Closing — Workstation Lock
+            var grpLidBehavior = new GroupBox
+            {
+                Text = "Lid Closing — Workstation Lock",
+                Location = new Point(12, 186),
+                Size = new Size(466, 52)
+            };
+
+            _chkDisableLidLockOnExtMonitor = new CheckBox
+            {
+                Text = "Disable lid-close lock when an external monitor is connected",
+                Location = new Point(14, 22),
+                Size = new Size(438, 22)
+            };
+
+            grpLidBehavior.Controls.Add(_chkDisableLidLockOnExtMonitor);
+
+            // 4. Presence Sensing — Powercfg Display Request Overrides
             var grpOverrides = new GroupBox
             {
-                Text = "Apps Ignored from DISPLAY Wake Requests (powercfg /requestsoverride)",
-                Location = new Point(12, 208),
-                Size = new Size(446, 195)
+                Text = "Presence Sensing — Ignored DISPLAY Wake Requests (powercfg)",
+                Location = new Point(12, 244),
+                Size = new Size(466, 176)
             };
 
             _lstOverrides = new ListBox
             {
-                Location = new Point(14, 24),
-                Size = new Size(416, 90)
+                Location = new Point(14, 22),
+                Size = new Size(438, 74)
             };
 
             _cmbProcessInput = new ComboBox
             {
-                Location = new Point(14, 122),
-                Size = new Size(254, 24),
+                Location = new Point(14, 104),
+                Size = new Size(276, 24),
                 DropDownStyle = ComboBoxStyle.DropDown
             };
 
             var btnAddOverride = new Button
             {
                 Text = "Add",
-                Location = new Point(276, 121),
+                Location = new Point(298, 103),
                 Size = new Size(72, 25)
             };
             btnAddOverride.Click += (s, e) => AddOverride();
@@ -140,7 +173,7 @@ namespace Prescience.Config
             var btnBrowse = new Button
             {
                 Text = "Browse...",
-                Location = new Point(354, 121),
+                Location = new Point(376, 103),
                 Size = new Size(76, 25)
             };
             btnBrowse.Click += (s, e) => BrowseProcessInto(_cmbProcessInput);
@@ -148,7 +181,7 @@ namespace Prescience.Config
             var btnRemoveOverride = new Button
             {
                 Text = "Remove Selected",
-                Location = new Point(14, 154),
+                Location = new Point(14, 136),
                 Size = new Size(130, 26)
             };
             btnRemoveOverride.Click += (s, e) => RemoveSelectedOverride();
@@ -156,7 +189,7 @@ namespace Prescience.Config
             var btnRefresh = new Button
             {
                 Text = "Refresh Active Apps",
-                Location = new Point(290, 154),
+                Location = new Point(312, 136),
                 Size = new Size(140, 26)
             };
             btnRefresh.Click += (s, e) => RefreshOverridesAndActive();
@@ -166,31 +199,31 @@ namespace Prescience.Config
                 _lstOverrides, _cmbProcessInput, btnAddOverride, btnBrowse, btnRemoveOverride, btnRefresh
             });
 
-            // 4. Apps That Disable Auto-Lock While Running Group
+            // 5. Presence Sensing — Apps That Pause Auto-Lock While Running
             var grpDisableApps = new GroupBox
             {
-                Text = "Apps That Disable Auto-Lock While Running",
-                Location = new Point(12, 411),
-                Size = new Size(446, 195)
+                Text = "Presence Sensing — Apps That Pause Auto-Lock While Running",
+                Location = new Point(12, 426),
+                Size = new Size(466, 176)
             };
 
             _lstDisableApps = new ListBox
             {
-                Location = new Point(14, 24),
-                Size = new Size(416, 90)
+                Location = new Point(14, 22),
+                Size = new Size(438, 74)
             };
 
             _cmbDisableAppInput = new ComboBox
             {
-                Location = new Point(14, 122),
-                Size = new Size(254, 24),
+                Location = new Point(14, 104),
+                Size = new Size(276, 24),
                 DropDownStyle = ComboBoxStyle.DropDown
             };
 
             var btnAddDisableApp = new Button
             {
                 Text = "Add",
-                Location = new Point(276, 121),
+                Location = new Point(298, 103),
                 Size = new Size(72, 25)
             };
             btnAddDisableApp.Click += (s, e) => AddDisableApp();
@@ -198,7 +231,7 @@ namespace Prescience.Config
             var btnBrowseDisableApp = new Button
             {
                 Text = "Browse...",
-                Location = new Point(354, 121),
+                Location = new Point(376, 103),
                 Size = new Size(76, 25)
             };
             btnBrowseDisableApp.Click += (s, e) => BrowseProcessInto(_cmbDisableAppInput);
@@ -206,7 +239,7 @@ namespace Prescience.Config
             var btnRemoveDisableApp = new Button
             {
                 Text = "Remove Selected",
-                Location = new Point(14, 154),
+                Location = new Point(14, 136),
                 Size = new Size(130, 26)
             };
             btnRemoveDisableApp.Click += (s, e) => RemoveSelectedDisableApp();
@@ -214,7 +247,7 @@ namespace Prescience.Config
             var btnRefreshDisableApps = new Button
             {
                 Text = "Refresh Running Apps",
-                Location = new Point(290, 154),
+                Location = new Point(312, 136),
                 Size = new Size(140, 26)
             };
             btnRefreshDisableApps.Click += (s, e) => RefreshDisableAppsAndRunning();
@@ -227,20 +260,23 @@ namespace Prescience.Config
             var btnSaveAll = new Button
             {
                 Text = "Save All && Restart Sensor",
-                Location = new Point(12, 616),
-                Size = new Size(446, 32)
+                Location = new Point(12, 610),
+                Size = new Size(466, 32)
             };
             btnSaveAll.Click += (s, e) => SaveAllAndRestart();
 
             _lblStatus = new Label
             {
                 Text = "Ready.",
-                Location = new Point(14, 656),
-                Size = new Size(442, 20),
+                Location = new Point(14, 648),
+                Size = new Size(462, 20),
                 ForeColor = SystemColors.GrayText
             };
 
-            Controls.AddRange(new Control[] { grpTimings, grpTweak, grpOverrides, grpDisableApps, btnSaveAll, _lblStatus });
+            Controls.AddRange(new Control[]
+            {
+                grpTimings, grpPresenceBehavior, grpLidBehavior, grpOverrides, grpDisableApps, btnSaveAll, _lblStatus
+            });
         }
 
         private void LoadState()
@@ -258,6 +294,8 @@ namespace Prescience.Config
             int extDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "EnableWithExternalMonitor", 1);
             _chkDisableOnExtMonitor.Checked = (extAc == 0 && extDc == 0);
 
+            _chkDisableLidLockOnExtMonitor.Checked = (ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0);
+
             RefreshOverridesAndActive();
             RefreshDisableAppsAndRunning();
         }
@@ -272,6 +310,7 @@ namespace Prescience.Config
                 int dcDim = (int)_numDcDim.Value;
                 int allowSleepNever = _chkAllowSleepNever.Checked ? 1 : 0;
                 int allowExtMonitor = _chkDisableOnExtMonitor.Checked ? 0 : 1;
+                int disableLidLockExt = _chkDisableLidLockOnExtMonitor.Checked ? 1 : 0;
 
                 WriteDwordBoth(@"UserSettings\PluggedIn", "LockScreenTimeout", acLock);
                 WriteDwordBoth(@"UserSettings\OnBattery", "LockScreenTimeout", dcLock);
@@ -283,6 +322,8 @@ namespace Prescience.Config
 
                 WriteDwordBoth(@"UserSettings\PluggedIn", "EnableWithExternalMonitor", allowExtMonitor);
                 WriteDwordBoth(@"UserSettings\OnBattery", "EnableWithExternalMonitor", allowExtMonitor);
+
+                WriteDword(PrescienceKey, "DisableLidLockWithExternalMonitor", disableLidLockExt);
 
                 var apps = new List<string>();
                 foreach (object item in _lstDisableApps.Items)
@@ -495,7 +536,10 @@ namespace Prescience.Config
             {
                 Directory.CreateDirectory(dir);
             }
-            File.WriteAllLines(BlocklistPath, apps.ToArray(), System.Text.Encoding.UTF8);
+            string tempPath = BlocklistPath + ".tmp";
+            File.WriteAllLines(tempPath, apps.ToArray(), System.Text.Encoding.UTF8);
+            File.Copy(tempPath, BlocklistPath, true);
+            File.Delete(tempPath);
         }
 
         private static List<string> GetRunningGuiProcessExes()
@@ -506,6 +550,7 @@ namespace Prescience.Config
                 try
                 {
                     if (p.MainWindowHandle != IntPtr.Zero &&
+                        !string.Equals(p.ProcessName, "Prescience", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(p.ProcessName, "PrescienceConfig", StringComparison.OrdinalIgnoreCase) &&
                         !string.Equals(p.ProcessName, "PrescienceDaemon", StringComparison.OrdinalIgnoreCase))
                     {
@@ -615,7 +660,8 @@ namespace Prescience.Config
 
         private static int ReadDword(string subKey, string name, int fallback)
         {
-            using (var key = Registry.LocalMachine.OpenSubKey(subKey, false))
+            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var key = hklm.OpenSubKey(subKey, false))
             {
                 if (key == null) return fallback;
                 object val = key.GetValue(name);
@@ -623,17 +669,29 @@ namespace Prescience.Config
             }
         }
 
-        private static void WriteDwordBoth(string relativeSubKey, string name, int value)
+        private static void WriteDword(string subKey, string name, int value)
         {
-            using (var key = Registry.LocalMachine.CreateSubKey(SoftwareBase + "\\" + relativeSubKey))
+            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var key = hklm.CreateSubKey(subKey))
             {
                 key.SetValue(name, value, RegistryValueKind.DWord);
             }
-            using (var svcKey = Registry.LocalMachine.OpenSubKey(ServiceBase + "\\" + relativeSubKey, true))
+        }
+
+        private static void WriteDwordBoth(string relativeSubKey, string name, int value)
+        {
+            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             {
-                if (svcKey != null)
+                using (var key = hklm.CreateSubKey(SoftwareBase + "\\" + relativeSubKey))
                 {
-                    svcKey.SetValue(name, value, RegistryValueKind.DWord);
+                    key.SetValue(name, value, RegistryValueKind.DWord);
+                }
+                using (var svcKey = hklm.OpenSubKey(ServiceBase + "\\" + relativeSubKey, true))
+                {
+                    if (svcKey != null)
+                    {
+                        svcKey.SetValue(name, value, RegistryValueKind.DWord);
+                    }
                 }
             }
         }
