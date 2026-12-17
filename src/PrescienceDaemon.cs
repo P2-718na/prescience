@@ -86,6 +86,13 @@ namespace Prescience.Daemon
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        private struct DISPLAYCONFIG_RATIONAL
+        {
+            public uint Numerator;
+            public uint Denominator;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         private struct DISPLAYCONFIG_PATH_SOURCE_INFO
         {
             public LUID adapterId;
@@ -103,7 +110,7 @@ namespace Prescience.Daemon
             public uint outputTechnology;
             public uint rotation;
             public uint scaling;
-            public ulong refreshRate;
+            public DISPLAYCONFIG_RATIONAL refreshRate;
             public uint scanLineOrdering;
             [MarshalAs(UnmanagedType.Bool)]
             public bool targetAvailable;
@@ -144,6 +151,7 @@ namespace Prescience.Daemon
         private readonly bool _dryRun;
         private readonly string _logPath;
         private readonly System.Windows.Forms.Timer _blocklistTimer;
+        private readonly System.Windows.Forms.Timer _displayDebounceTimer;
         private readonly EventWaitHandle _configChangedEvent;
         private RegisteredWaitHandle _configChangedWait;
         private DateTime _lastBlocklistWriteUtc = DateTime.MinValue;
@@ -151,9 +159,11 @@ namespace Prescience.Daemon
         private readonly HashSet<string> _blocklistApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private bool _externalMonitorConnected;
         private bool _disableOnExternalMonitor;
+        private bool _disableLidLockOnExternalMonitor;
         private bool _holdingDisplayRequired;
         private bool _manualPause;
         private bool _manualLidPause;
+        private bool _lastLidLockPaused;
         private string _pauseReason;
         private static readonly object LogSync = new object();
 
@@ -167,6 +177,11 @@ namespace Prescience.Daemon
         public bool ManualLidPause
         {
             get { return _manualLidPause; }
+        }
+
+        public bool IsLidLockPaused
+        {
+            get { return _manualLidPause || (_disableLidLockOnExternalMonitor && _externalMonitorConnected); }
         }
 
         public bool IsAutoLockPaused
@@ -212,6 +227,7 @@ namespace Prescience.Daemon
 
             _externalMonitorConnected = HasExternalMonitorConnected();
             _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
+            _disableLidLockOnExternalMonitor = IsDisableLidLockOnExternalMonitorEnabled();
             LoadBlocklistIfChanged();
 
             _configChangedEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ConfigChangedEventName);
@@ -220,6 +236,16 @@ namespace Prescience.Daemon
             _blocklistTimer = new System.Windows.Forms.Timer();
             _blocklistTimer.Interval = 5000;
             _blocklistTimer.Tick += (s, e) => EvaluateAutoLockSuppression();
+
+            _displayDebounceTimer = new System.Windows.Forms.Timer();
+            _displayDebounceTimer.Interval = 1500;
+            _displayDebounceTimer.Tick += (s, e) =>
+            {
+                _displayDebounceTimer.Stop();
+                _externalMonitorConnected = HasExternalMonitorConnected();
+                EvaluateAutoLockSuppression();
+            };
+
             SyncBlocklistTimer();
             EvaluateAutoLockSuppression();
         }
@@ -478,7 +504,11 @@ namespace Prescience.Daemon
                     Log("Auto-lock resumed.");
                 }
 
-                if (stateChanged)
+                bool lidPaused = IsLidLockPaused;
+                bool lidChanged = (lidPaused != _lastLidLockPaused);
+                _lastLidLockPaused = lidPaused;
+
+                if (stateChanged || lidChanged)
                 {
                     Action<bool, string> handler = StatusChanged;
                     if (handler != null)
@@ -528,10 +558,13 @@ namespace Prescience.Daemon
             {
                 _externalMonitorConnected = HasExternalMonitorConnected();
                 EvaluateAutoLockSuppression();
+                _displayDebounceTimer.Stop();
+                _displayDebounceTimer.Start();
             }
             else if (m.Msg == WM_PRESCIENCE_CONFIG_CHANGED)
             {
                 _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
+                _disableLidLockOnExternalMonitor = IsDisableLidLockOnExternalMonitorEnabled();
                 LoadBlocklistIfChanged();
                 SyncBlocklistTimer();
                 EvaluateAutoLockSuppression();
@@ -630,6 +663,11 @@ namespace Prescience.Daemon
             if (_configChangedEvent != null)
             {
                 _configChangedEvent.Dispose();
+            }
+            if (_displayDebounceTimer != null)
+            {
+                _displayDebounceTimer.Stop();
+                _displayDebounceTimer.Dispose();
             }
             if (_blocklistTimer != null)
             {

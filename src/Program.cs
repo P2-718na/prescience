@@ -271,6 +271,8 @@ namespace Prescience
         private readonly ToolStripMenuItem _statusMenuItem;
         private IntPtr _iconHandle;
         private Icon _trayIcon;
+        private bool? _lastIconPresencePaused;
+        private bool? _lastIconLidPaused;
         private bool _disposed;
 
         public PrescienceTrayContext(PrescienceMonitor monitor)
@@ -305,18 +307,16 @@ namespace Prescience
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
 
-            _trayIcon = AppIcon.Create(32, out _iconHandle);
-
             _notifyIcon = new NotifyIcon
             {
-                Icon = _trayIcon,
                 ContextMenuStrip = _menu,
-                Visible = true
+                Visible = false
             };
             _notifyIcon.MouseClick += OnTrayMouseClick;
 
             _monitor.StatusChanged += OnMonitorStatusChanged;
             UpdateStatus(_monitor.IsAutoLockPaused, _monitor.PauseReason);
+            _notifyIcon.Visible = true;
         }
 
         private void OnTrayMouseClick(object sender, MouseEventArgs e)
@@ -362,7 +362,7 @@ namespace Prescience
 
         private void UpdateStatus(bool paused, string reason)
         {
-            bool lidPaused = _monitor.ManualLidPause;
+            bool lidPaused = _monitor.IsLidLockPaused;
             string presenceDetail = string.IsNullOrEmpty(reason) ? "active rule" : reason;
             string statusText;
             if (paused && lidPaused)
@@ -375,7 +375,7 @@ namespace Prescience
             }
             else if (lidPaused)
             {
-                statusText = "Lid auto-lock paused";
+                statusText = _monitor.ManualLidPause ? "Lid paused (manual)" : "Lid paused (external monitor)";
             }
             else
             {
@@ -384,7 +384,7 @@ namespace Prescience
 
             _statusMenuItem.Text = "Status: " + statusText;
             _pausePresenceMenuItem.Checked = _monitor.ManualPause;
-            _pauseLidMenuItem.Checked = lidPaused;
+            _pauseLidMenuItem.Checked = _monitor.ManualLidPause;
 
             string tooltip = "Prescience - " + statusText;
             if (tooltip.Length >= 64)
@@ -392,6 +392,37 @@ namespace Prescience
                 tooltip = tooltip.Substring(0, 60) + "...";
             }
             _notifyIcon.Text = tooltip;
+
+            UpdateTrayIcon(paused, lidPaused);
+        }
+
+        private void UpdateTrayIcon(bool presencePaused, bool lidPaused)
+        {
+            if (_lastIconPresencePaused == presencePaused && _lastIconLidPaused == lidPaused)
+            {
+                return;
+            }
+
+            IntPtr oldHandle = _iconHandle;
+            Icon oldIcon = _trayIcon;
+
+            IntPtr newHandle;
+            Icon newIcon = AppIcon.Create(32, out newHandle, presencePaused, lidPaused);
+
+            _trayIcon = newIcon;
+            _iconHandle = newHandle;
+            _notifyIcon.Icon = newIcon;
+            _lastIconPresencePaused = presencePaused;
+            _lastIconLidPaused = lidPaused;
+
+            if (oldIcon != null)
+            {
+                oldIcon.Dispose();
+            }
+            if (oldHandle != IntPtr.Zero)
+            {
+                AppIcon.Destroy(oldHandle);
+            }
         }
 
         protected override void Dispose(bool disposing)
@@ -426,6 +457,11 @@ namespace Prescience
 
         public static Icon Create(int size, out IntPtr hIcon)
         {
+            return Create(size, out hIcon, false, false);
+        }
+
+        public static Icon Create(int size, out IntPtr hIcon, bool presencePaused, bool lidPaused)
+        {
             using (var bmp = new Bitmap(size, size))
             using (Graphics g = Graphics.FromImage(bmp))
             {
@@ -435,9 +471,14 @@ namespace Prescience
                 int pad = Math.Max(1, size / 16);
                 int diam = size - (pad * 2);
 
+                Color activeColor = Color.FromArgb(56, 189, 248);
+                Color pausedColor = Color.FromArgb(100, 116, 139);
+                Color ringColor = presencePaused ? pausedColor : activeColor;
+                Color dotColor = lidPaused ? pausedColor : activeColor;
+
                 using (var bgBrush = new SolidBrush(Color.FromArgb(20, 32, 48)))
-                using (var ringPen = new Pen(Color.FromArgb(56, 189, 248), Math.Max(2f, size / 10f)))
-                using (var irisBrush = new SolidBrush(Color.FromArgb(56, 189, 248)))
+                using (var ringPen = new Pen(ringColor, Math.Max(2f, size / 10f)))
+                using (var irisBrush = new SolidBrush(dotColor))
                 {
                     g.FillEllipse(bgBrush, pad, pad, diam, diam);
                     int ringPad = Math.Max(3, size / 6);
