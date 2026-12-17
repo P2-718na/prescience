@@ -85,9 +85,9 @@ Setting `EnableWithExternalMonitor = 0` in `EllipticVLS` only disables auto-lock
 
 ### Privilege, Single-Instance & Concurrency Split
 - **`src/Prescience.manifest`** sets `asInvoker` so `shell:startup` launches the daemon silently without a UAC prompt at login.
-- **Daemon instance** (`Prescience.exe` with no `--config` flag) holds `Local\PrescienceDaemon_Mutex` and shows a `NotifyIcon` in the system tray. Left-clicking the tray icon (or launching `Prescience.exe` again while the daemon is already running) invokes `Prescience.exe --config` with `Verb = "runas"`.
+- **Daemon instance** (`Prescience.exe` with no `--config` flag) holds `Local\PrescienceDaemon_Mutex` and shows a `NotifyIcon` in the system tray. Left-clicking or right-clicking the tray icon opens the quick menu (**Open Configuration...**, **Pause Presence Auto-Lock**, **Pause Lid Auto-Lock**, **Status**, **Exit**). Choosing **Open Configuration...** (or launching `Prescience.exe` again while the daemon is already running) invokes `Prescience.exe --config` with `Verb = "runas"`.
 - **Config instance** (`Prescience.exe --config`) self-elevates if not already Administrator and holds a separate `Local\PrescienceConfig_Mutex`, allowing the tray daemon and elevated configuration GUI to run concurrently without mutex collisions or duplicate config windows.
-- **`C:\ProgramData\Prescience\disable_autolock_apps.txt`** is readable by non-elevated users. The config UI writes via a `.tmp` staging copy (`SaveDisableApps`) while the daemon opens the file with `FileShare.ReadWrite | FileShare.Delete` (`LoadBlocklistIfChanged`) so concurrent edits and 5s polling never conflict. Both paths include a read fallback to `C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt`.
+- **`C:\ProgramData\Prescience\disable_autolock_apps.txt`** is readable by non-elevated users. The config UI writes via a `.tmp` staging copy (`SaveDisableApps`) and signals `Local\PrescienceConfigChanged` (`EventWaitHandle`), while the daemon opens the file with `FileShare.ReadWrite | FileShare.Delete` (`LoadBlocklistIfChanged`) and reloads config immediately via `WM_PRESCIENCE_CONFIG_CHANGED` (stopping the 5s process-check timer completely when the blocklist is empty). Both paths include a read fallback to `C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt`.
 
 ---
 
@@ -113,8 +113,8 @@ prescience/
 
 Key entry points and methods:
 - `Prescience.Program.Main`: Parses `--config`, `--dry-run`, `--skip-power-config`, `--log <path>`; routes between `RunConfigMode` (`Local\PrescienceConfig_Mutex`, auto-elevating via `runas` when needed) and `RunDaemonMode` (`Local\PrescienceDaemon_Mutex`, opening `--config` if already running).
-- `Prescience.PrescienceTrayContext`: Owns the system tray `NotifyIcon`, live status tooltip/menu, manual **Pause Auto-Lock** toggle, and left-click / menu **Open Configuration...** launcher.
-- `Prescience.Daemon.PrescienceMonitor.EvaluateAutoLockSuppression`: Timer callback (5000 ms) checking `_manualPause`, `_blocklistApps`, and `(IsDisableOnExternalMonitorEnabled() && HasExternalMonitorConnected())`, toggling `SetThreadExecutionState` and raising `StatusChanged`.
+- `Prescience.PrescienceTrayContext`: Owns the system tray `NotifyIcon`, left/right-click quick menu (`ShowTrayMenu`), live status tooltip/menu, manual **Pause Presence Auto-Lock** and **Pause Lid Auto-Lock** toggles, and **Open Configuration...** launcher.
+- `Prescience.Daemon.PrescienceMonitor.EvaluateAutoLockSuppression`: Evaluates `_manualPause`, `_blocklistApps` (via a single `CreateToolhelp32Snapshot` pass when non-empty; timer stops completely when empty), and `(_disableOnExternalMonitor && _externalMonitorConnected)` (updated on `WM_DISPLAYCHANGE`, `WM_DEVICECHANGE`, and `WM_PRESCIENCE_CONFIG_CHANGED`), toggling `SetThreadExecutionState` and raising `StatusChanged`.
 - `Prescience.Daemon.PrescienceMonitor.HandlePowerSettingChange`: Handles `GUID_LIDSWITCH_STATE_CHANGE` transitions and locks workstation.
 - `Prescience.Config.MainForm.LoadState` / `SaveAllAndRestart`: Reads/writes `LockScreenTimeout`, `DimDuration`, `AllowLeaveWhenSystemTimerDisabled`, `EnableWithExternalMonitor`, and `DisableLidLockWithExternalMonitor` (`HKLM\SOFTWARE\Prescience`), syncs `disable_autolock_apps.txt`, and restarts `EllipticVLS`.
 
@@ -142,4 +142,3 @@ Key entry points and methods:
 - **Ephemeral shell job objects:** Launching `Prescience.exe` via `Start-Process` inside certain automation shells/subprocesses causes Windows Job Objects to terminate the child daemon when the parent shell exits. Running `.\build.ps1 -InstallDaemon` from an interactive PowerShell terminal or Explorer (or rebooting / signing in via `shell:startup`) keeps it alive persistently.
 - **Potential enhancements:**
   - Optional checkbox/config to enable or disable lid-close locking independently of presence rules.
-  - Reacting to `WM_DISPLAYCHANGE` / `WM_DEVICECHANGE` in `WndProc` in addition to the 5s timer for instant external-monitor plug/unplug response.

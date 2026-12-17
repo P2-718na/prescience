@@ -13,11 +13,47 @@ namespace Prescience.Daemon
 {
     internal sealed class PrescienceMonitor : NativeWindow, IDisposable
     {
+        private const int WM_DISPLAYCHANGE = 0x007E;
         private const int WM_POWERBROADCAST = 0x0218;
+        private const int WM_DEVICECHANGE = 0x0219;
+        private const int WM_PRESCIENCE_CONFIG_CHANGED = 0x8001;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
+        private const int DBT_DEVNODES_CHANGED = 0x0007;
         private const int DEVICE_NOTIFY_WINDOW_HANDLE = 0;
+        private const uint TH32CS_SNAPPROCESS = 0x00000002;
 
         private static Guid GUID_LIDSWITCH_STATE_CHANGE = new Guid("BA3E0F4D-B817-4094-A2D1-D56379E6A0F3");
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct PROCESSENTRY32
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public IntPtr th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string szExeFile;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool Process32First(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool Process32Next(IntPtr hSnapshot, ref PROCESSENTRY32 lppe);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr hObject);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct POWERBROADCAST_SETTING_HEADER
@@ -31,6 +67,10 @@ namespace Prescience.Daemon
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool UnregisterPowerSettingNotification(IntPtr Handle);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool LockWorkStation();
@@ -97,17 +137,23 @@ namespace Prescience.Daemon
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
         private const string VlsPluggedInKey = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor\UserSettings\PluggedIn";
         private const string PrescienceKey = @"SOFTWARE\Prescience";
+        private const string ConfigChangedEventName = @"Local\PrescienceConfigChanged";
 
         private IntPtr _notifyHandle;
         private int? _lastState;
         private readonly bool _dryRun;
         private readonly string _logPath;
         private readonly System.Windows.Forms.Timer _blocklistTimer;
+        private readonly EventWaitHandle _configChangedEvent;
+        private RegisteredWaitHandle _configChangedWait;
         private DateTime _lastBlocklistWriteUtc = DateTime.MinValue;
         private string _activeBlocklistPath;
-        private readonly List<string> _blocklistApps = new List<string>();
+        private readonly HashSet<string> _blocklistApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private bool _externalMonitorConnected;
+        private bool _disableOnExternalMonitor;
         private bool _holdingDisplayRequired;
         private bool _manualPause;
+        private bool _manualLidPause;
         private string _pauseReason;
         private static readonly object LogSync = new object();
 
@@ -116,6 +162,11 @@ namespace Prescience.Daemon
         public bool ManualPause
         {
             get { return _manualPause; }
+        }
+
+        public bool ManualLidPause
+        {
+            get { return _manualLidPause; }
         }
 
         public bool IsAutoLockPaused
@@ -134,6 +185,17 @@ namespace Prescience.Daemon
             EvaluateAutoLockSuppression();
         }
 
+        public void SetManualLidPause(bool paused)
+        {
+            _manualLidPause = paused;
+            Log("Lid auto-lock " + (paused ? "paused (manual)." : "resumed."));
+            Action<bool, string> handler = StatusChanged;
+            if (handler != null)
+            {
+                handler(_holdingDisplayRequired, _pauseReason);
+            }
+        }
+
         public PrescienceMonitor(bool dryRun, string logPath)
         {
             _dryRun = dryRun;
@@ -148,11 +210,51 @@ namespace Prescience.Daemon
                 throw new Win32Exception(err, "RegisterPowerSettingNotification failed.");
             }
 
+            _externalMonitorConnected = HasExternalMonitorConnected();
+            _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
+            LoadBlocklistIfChanged();
+
+            _configChangedEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ConfigChangedEventName);
+            _configChangedWait = ThreadPool.RegisterWaitForSingleObject(_configChangedEvent, OnConfigChangedSignal, null, -1, false);
+
             _blocklistTimer = new System.Windows.Forms.Timer();
             _blocklistTimer.Interval = 5000;
             _blocklistTimer.Tick += (s, e) => EvaluateAutoLockSuppression();
-            _blocklistTimer.Start();
+            SyncBlocklistTimer();
             EvaluateAutoLockSuppression();
+        }
+
+        private void OnConfigChangedSignal(object state, bool timedOut)
+        {
+            if (timedOut)
+            {
+                return;
+            }
+            try
+            {
+                IntPtr hwnd = this.Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    PostMessage(hwnd, WM_PRESCIENCE_CONFIG_CHANGED, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            catch
+            {
+                // Ignore handle race during shutdown.
+            }
+        }
+
+        private void SyncBlocklistTimer()
+        {
+            bool shouldRun = _blocklistApps.Count > 0;
+            if (shouldRun && !_blocklistTimer.Enabled)
+            {
+                _blocklistTimer.Start();
+            }
+            else if (!shouldRun && _blocklistTimer.Enabled)
+            {
+                _blocklistTimer.Stop();
+            }
         }
 
         private void LoadBlocklistIfChanged()
@@ -176,8 +278,7 @@ namespace Prescience.Daemon
                 return;
             }
 
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var loaded = new List<string>();
+            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using (var fs = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var reader = new StreamReader(fs, Encoding.UTF8))
             {
@@ -193,7 +294,7 @@ namespace Prescience.Daemon
                     {
                         line = line.Substring(0, line.Length - 4).Trim();
                     }
-                    if (line.Length > 0 && seen.Add(line))
+                    if (line.Length > 0)
                     {
                         loaded.Add(line);
                     }
@@ -201,9 +302,50 @@ namespace Prescience.Daemon
             }
 
             _blocklistApps.Clear();
-            _blocklistApps.AddRange(loaded);
+            foreach (string app in loaded)
+            {
+                _blocklistApps.Add(app);
+            }
             _lastBlocklistWriteUtc = writeUtc;
             _activeBlocklistPath = sourcePath;
+        }
+
+        private string FindRunningBlocklistedApp()
+        {
+            if (_blocklistApps.Count == 0)
+            {
+                return null;
+            }
+
+            IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+            {
+                return null;
+            }
+
+            try
+            {
+                var entry = new PROCESSENTRY32();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32));
+                if (Process32First(snapshot, ref entry))
+                {
+                    do
+                    {
+                        string exeName = Path.GetFileNameWithoutExtension(entry.szExeFile);
+                        if (!string.IsNullOrEmpty(exeName) && _blocklistApps.Contains(exeName))
+                        {
+                            return exeName;
+                        }
+                    }
+                    while (Process32Next(snapshot, ref entry));
+                }
+            }
+            finally
+            {
+                CloseHandle(snapshot);
+            }
+
+            return null;
         }
 
         private static int ReadRegistryDword(string subKey, string valueName, int fallback)
@@ -289,8 +431,6 @@ namespace Prescience.Daemon
         {
             try
             {
-                LoadBlocklistIfChanged();
-
                 bool shouldHold = false;
                 string reason = null;
 
@@ -302,29 +442,15 @@ namespace Prescience.Daemon
 
                 if (!shouldHold)
                 {
-                    foreach (string appName in _blocklistApps)
+                    string matchedApp = FindRunningBlocklistedApp();
+                    if (matchedApp != null)
                     {
-                        Process[] procs = Process.GetProcessesByName(appName);
-                        try
-                        {
-                            if (procs.Length > 0)
-                            {
-                                shouldHold = true;
-                                reason = "app: " + appName;
-                                break;
-                            }
-                        }
-                        finally
-                        {
-                            foreach (Process p in procs)
-                            {
-                                p.Dispose();
-                            }
-                        }
+                        shouldHold = true;
+                        reason = "app: " + matchedApp;
                     }
                 }
 
-                if (!shouldHold && IsDisableOnExternalMonitorEnabled() && HasExternalMonitorConnected())
+                if (!shouldHold && _disableOnExternalMonitor && _externalMonitorConnected)
                 {
                     shouldHold = true;
                     reason = "external monitor";
@@ -397,6 +523,19 @@ namespace Prescience.Daemon
             {
                 HandlePowerSettingChange(m.LParam);
             }
+            else if (m.Msg == WM_DISPLAYCHANGE ||
+                     (m.Msg == WM_DEVICECHANGE && m.WParam.ToInt64() == DBT_DEVNODES_CHANGED))
+            {
+                _externalMonitorConnected = HasExternalMonitorConnected();
+                EvaluateAutoLockSuppression();
+            }
+            else if (m.Msg == WM_PRESCIENCE_CONFIG_CHANGED)
+            {
+                _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
+                LoadBlocklistIfChanged();
+                SyncBlocklistTimer();
+                EvaluateAutoLockSuppression();
+            }
 
             base.WndProc(ref m);
         }
@@ -439,9 +578,31 @@ namespace Prescience.Daemon
 
             if (previous != 0 && state == 0)
             {
-                if (IsDisableLidLockOnExternalMonitorEnabled() && HasExternalMonitorConnected())
+                if (_manualLidPause)
                 {
-                    Log((_dryRun ? "[DryRun] " : "") + "Lid closed with external monitor connected -> skipping LockWorkStation().");
+                    Log((_dryRun ? "[DryRun] " : "") + "Lid closed while lid auto-lock is paused -> skipping LockWorkStation().");
+                }
+                else if (IsDisableLidLockOnExternalMonitorEnabled())
+                {
+                    _externalMonitorConnected = HasExternalMonitorConnected();
+                    if (_externalMonitorConnected)
+                    {
+                        Log((_dryRun ? "[DryRun] " : "") + "Lid closed with external monitor connected -> skipping LockWorkStation().");
+                        return;
+                    }
+                    if (_dryRun)
+                    {
+                        Log("[DryRun] Lid closed -> skipping LockWorkStation().");
+                    }
+                    else if (!LockWorkStation())
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        Log("LockWorkStation() failed with Win32 error " + err + ": " + new Win32Exception(err).Message);
+                    }
+                    else
+                    {
+                        Log("Workstation locked.");
+                    }
                 }
                 else if (_dryRun)
                 {
@@ -461,6 +622,15 @@ namespace Prescience.Daemon
 
         public void Dispose()
         {
+            if (_configChangedWait != null)
+            {
+                _configChangedWait.Unregister(null);
+                _configChangedWait = null;
+            }
+            if (_configChangedEvent != null)
+            {
+                _configChangedEvent.Dispose();
+            }
             if (_blocklistTimer != null)
             {
                 _blocklistTimer.Stop();

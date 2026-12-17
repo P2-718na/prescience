@@ -3,12 +3,21 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
 using System.Windows.Forms;
 using Prescience.Config;
 using Prescience.Daemon;
+
+[assembly: AssemblyTitle("Prescience")]
+[assembly: AssemblyDescription("ThinkPad presence-sensing and lid-close workstation auto-locking toolkit")]
+[assembly: AssemblyProduct("Prescience")]
+[assembly: AssemblyCompany("@P2-718na")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 @P2-718na (AGPL-3.0)")]
+[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.0")]
 
 namespace Prescience
 {
@@ -257,7 +266,8 @@ namespace Prescience
         private readonly PrescienceMonitor _monitor;
         private readonly NotifyIcon _notifyIcon;
         private readonly ContextMenuStrip _menu;
-        private readonly ToolStripMenuItem _pauseMenuItem;
+        private readonly ToolStripMenuItem _pausePresenceMenuItem;
+        private readonly ToolStripMenuItem _pauseLidMenuItem;
         private readonly ToolStripMenuItem _statusMenuItem;
         private IntPtr _iconHandle;
         private Icon _trayIcon;
@@ -273,9 +283,13 @@ namespace Prescience
             openItem.Font = new Font(openItem.Font, FontStyle.Bold);
             openItem.Click += (s, e) => OpenConfig();
 
-            _pauseMenuItem = new ToolStripMenuItem("Pause Auto-Lock");
-            _pauseMenuItem.CheckOnClick = true;
-            _pauseMenuItem.Click += (s, e) => _monitor.SetManualPause(_pauseMenuItem.Checked);
+            _pausePresenceMenuItem = new ToolStripMenuItem("Pause Presence Auto-Lock");
+            _pausePresenceMenuItem.CheckOnClick = true;
+            _pausePresenceMenuItem.Click += (s, e) => _monitor.SetManualPause(_pausePresenceMenuItem.Checked);
+
+            _pauseLidMenuItem = new ToolStripMenuItem("Pause Lid Auto-Lock");
+            _pauseLidMenuItem.CheckOnClick = true;
+            _pauseLidMenuItem.Click += (s, e) => _monitor.SetManualLidPause(_pauseLidMenuItem.Checked);
 
             _statusMenuItem = new ToolStripMenuItem("Status: Active");
             _statusMenuItem.Enabled = false;
@@ -284,7 +298,8 @@ namespace Prescience
             exitItem.Click += (s, e) => ExitThread();
 
             _menu.Items.Add(openItem);
-            _menu.Items.Add(_pauseMenuItem);
+            _menu.Items.Add(_pausePresenceMenuItem);
+            _menu.Items.Add(_pauseLidMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_statusMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -308,7 +323,22 @@ namespace Prescience
         {
             if (e.Button == MouseButtons.Left)
             {
-                OpenConfig();
+                ShowTrayMenu();
+            }
+        }
+
+        private void ShowTrayMenu()
+        {
+            MethodInfo showContextMenu = typeof(NotifyIcon).GetMethod(
+                "ShowContextMenu",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (showContextMenu != null)
+            {
+                showContextMenu.Invoke(_notifyIcon, null);
+            }
+            else
+            {
+                _menu.Show(Cursor.Position);
             }
         }
 
@@ -332,12 +362,29 @@ namespace Prescience
 
         private void UpdateStatus(bool paused, string reason)
         {
-            string statusText = paused
-                ? "Paused (" + (string.IsNullOrEmpty(reason) ? "active rule" : reason) + ")"
-                : "Active";
+            bool lidPaused = _monitor.ManualLidPause;
+            string presenceDetail = string.IsNullOrEmpty(reason) ? "active rule" : reason;
+            string statusText;
+            if (paused && lidPaused)
+            {
+                statusText = "Presence (" + presenceDetail + ") & lid paused";
+            }
+            else if (paused)
+            {
+                statusText = "Presence paused (" + presenceDetail + ")";
+            }
+            else if (lidPaused)
+            {
+                statusText = "Lid auto-lock paused";
+            }
+            else
+            {
+                statusText = "Active";
+            }
 
             _statusMenuItem.Text = "Status: " + statusText;
-            _pauseMenuItem.Checked = _monitor.ManualPause;
+            _pausePresenceMenuItem.Checked = _monitor.ManualPause;
+            _pauseLidMenuItem.Checked = lidPaused;
 
             string tooltip = "Prescience - " + statusText;
             if (tooltip.Length >= 64)

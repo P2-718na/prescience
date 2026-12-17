@@ -10,7 +10,7 @@ Prescience compiles into a single, zero-dependency .NET Framework 4 Windows exec
      - Allows auto-lock when running on AC power and when Sleep is set to `"Never"`.
      - Pauses auto-lock while any user-specified app is running.
      - Pauses auto-lock when an external monitor is connected (including Duplicate/Mirror and Second-Screen-Only settings).
-   - **Tray Icon:** Left-click (or right-click → **Open Configuration...**) to launch the elevated configuration window; also provides a manual **Pause Auto-Lock** toggle, live status display, and **Exit**.
+   - **Tray Icon:** Left-click or right-click to open the quick menu with **Open Configuration...**, **Pause Presence Auto-Lock**, **Pause Lid Auto-Lock**, live status, and **Exit**.
 
 2. **Configuration Utility (`Prescience.exe --config`)** — Self-elevates via UAC (`runas`) and can run concurrently alongside the tray daemon, organized into **Presence Sensing** and **Lid Closing** sections:
    - **Presence Sensing:** Editing `EllipticVLS` away lock timeouts (`LockScreenTimeout`) and dim durations (`DimDuration`) for Plugged In (AC) and On Battery (DC); allowing presence lock when Sleep is `"Never"` (`AllowLeaveWhenSystemTimerDisabled`); toggling presence auto-lock suppression on external monitors (`EnableWithExternalMonitor`); managing `powercfg /requestsoverride PROCESS <exe> DISPLAY` entries; and managing `C:\ProgramData\Prescience\disable_autolock_apps.txt`.
@@ -73,8 +73,8 @@ Build output: `build\Prescience.exe`.
 
 ## Usage
 
-1. Start `Prescience.exe` (via `shell:startup` or double-clicking it).
-2. Left-click the **Prescience** icon in the system tray (or run `Prescience.exe --config`) and accept the UAC prompt.
+1. Start `Prescience.exe` (by rebooting or by double-clicking it).
+2. Click the **Prescience** icon in the system tray to open the quick menu, then click **Open Configuration...** (or run `Prescience.exe --config`) and accept the UAC prompt.
 3. Adjust timings, checkboxes, and app lists as desired, then click **Save All & Restart Sensor**.
 
 ### CLI Flags

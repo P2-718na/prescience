@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.ServiceProcess;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -18,6 +19,7 @@ namespace Prescience.Config
         private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const string BlocklistPath = @"C:\ProgramData\Prescience\disable_autolock_apps.txt";
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
+        private const string ConfigChangedEventName = @"Local\PrescienceConfigChanged";
         private const string ServiceName = "EllipticVLS";
 
         private IntPtr _iconHandle;
@@ -540,6 +542,22 @@ namespace Prescience.Config
             File.WriteAllLines(tempPath, apps.ToArray(), System.Text.Encoding.UTF8);
             File.Copy(tempPath, BlocklistPath, true);
             File.Delete(tempPath);
+            SignalConfigChanged();
+        }
+
+        private static void SignalConfigChanged()
+        {
+            try
+            {
+                using (EventWaitHandle evt = EventWaitHandle.OpenExisting(ConfigChangedEventName))
+                {
+                    evt.Set();
+                }
+            }
+            catch
+            {
+                // Daemon is not running; nothing to wake.
+            }
         }
 
         private static List<string> GetRunningGuiProcessExes()
