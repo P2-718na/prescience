@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -12,9 +13,10 @@ namespace Prescience.Daemon
     // Uses a per-pixel alpha layered window (UpdateLayeredWindow) for crisp anti-aliased edges.
     internal sealed class LockAnimationOverlay : IDisposable
     {
-        private const int CanvasSize = 240;
+        private const int CanvasSize = 340;
         private const int DurationMs = 520;
         private const int FrameIntervalMs = 16; // ~60 fps
+        private const double MaxBackdropOpacity = 1.0;
 
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TRANSPARENT = 0x00000020;
@@ -99,16 +101,70 @@ namespace Prescience.Daemon
             }
         }
 
+        private sealed class BackdropForm : Form
+        {
+            public BackdropForm(Rectangle bounds)
+            {
+                FormBorderStyle = FormBorderStyle.None;
+                StartPosition = FormStartPosition.Manual;
+                Bounds = bounds;
+                BackColor = Color.Black;
+                Opacity = 0.0;
+                ShowInTaskbar = false;
+                TopMost = true;
+            }
+
+            protected override bool ShowWithoutActivation
+            {
+                get { return true; }
+            }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
+                    return cp;
+                }
+            }
+        }
+
+        private const double OpenHoldT = 0.25;
+
+        private readonly List<BackdropForm> _backdrops = new List<BackdropForm>();
         private readonly LayeredWindow _window;
         private readonly System.Windows.Forms.Timer _timer;
         private readonly Rectangle _bounds;
-        private readonly DateTime _startedAt;
-        private readonly Action _onComplete;
+        private DateTime _startedAt;
+        private Action _onComplete;
+        private bool _holdOpen;
+        private bool _completed;
+        private double _lastBackdropOpacity = -1.0;
         private bool _disposed;
 
+        /// <summary>
+        /// Shows the lock animation. When holdOpen is true, it fades in to the open-eye frame and holds
+        /// there until BeginClose() is called (or Dispose() cancels it).
+        /// </summary>
         public LockAnimationOverlay(Action onComplete)
+            : this(onComplete, false)
+        {
+        }
+
+        public LockAnimationOverlay(Action onComplete, bool holdOpen)
         {
             _onComplete = onComplete;
+            _holdOpen = holdOpen;
+
+            // Create and show backdrop dim layers first so the eye logo stays above them in Z-order.
+            foreach (Screen s in Screen.AllScreens)
+            {
+                var backdrop = new BackdropForm(s.Bounds);
+                _backdrops.Add(backdrop);
+                backdrop.Show();
+            }
+
             Rectangle screen = Screen.PrimaryScreen.Bounds;
             _bounds = new Rectangle(
                 screen.X + (screen.Width - CanvasSize) / 2,
@@ -128,6 +184,28 @@ namespace Prescience.Daemon
             _timer.Start();
         }
 
+        /// <summary>
+        /// Transitions from the open-eye warning hold straight into the eyelid-closing animation.
+        /// </summary>
+        public void BeginClose(Action onComplete)
+        {
+            if (_disposed || _completed)
+            {
+                return;
+            }
+            _onComplete = onComplete;
+            if (!_holdOpen)
+            {
+                return;
+            }
+            _holdOpen = false;
+            _startedAt = DateTime.UtcNow - TimeSpan.FromMilliseconds(DurationMs * 0.34);
+            if (!_timer.Enabled)
+            {
+                _timer.Start();
+            }
+        }
+
         private void OnTick(object sender, EventArgs e)
         {
             if (_disposed)
@@ -136,14 +214,32 @@ namespace Prescience.Daemon
             }
 
             double t = (DateTime.UtcNow - _startedAt).TotalMilliseconds / DurationMs;
+            if (_holdOpen && t >= OpenHoldT)
+            {
+                RenderFrame(OpenHoldT);
+                _timer.Stop();
+                return;
+            }
+
             if (t >= 1.0)
             {
-                RenderFrame(1.0);
-                Action done = _onComplete;
-                Dispose();
-                if (done != null)
+                if (_completed)
                 {
-                    done();
+                    return;
+                }
+                _completed = true;
+                _timer.Stop();
+                RenderFrame(1.0);
+                // Keep the 100% black backdrop alive while the caller powers off the monitor and locks,
+                // so the desktop/lock screen doesn't flash. The caller is responsible for disposing us
+                // (or we can be disposed directly in preview mode).
+                if (_onComplete != null)
+                {
+                    _onComplete();
+                }
+                else
+                {
+                    Dispose();
                 }
                 return;
             }
@@ -162,6 +258,7 @@ namespace Prescience.Daemon
             float scale;
             float openness;
             float lineFade = 1.0f;
+            double backdropOpacity;
 
             if (t < 0.22)
             {
@@ -170,6 +267,7 @@ namespace Prescience.Daemon
                 globalAlpha = u;
                 scale = 0.88f + 0.12f * u;
                 openness = 1.0f;
+                backdropOpacity = MaxBackdropOpacity * 0.45 * u;
             }
             else if (t < 0.34)
             {
@@ -177,24 +275,29 @@ namespace Prescience.Daemon
                 globalAlpha = 1.0f;
                 scale = 1.0f;
                 openness = 1.0f;
+                backdropOpacity = MaxBackdropOpacity * 0.45;
             }
             else if (t < 0.88)
             {
-                // Phase 3: fold shut like an eyelid closing.
+                // Phase 3: fold shut like an eyelid closing while dimming further.
                 float u = EaseInOutCubic((float)((t - 0.34) / 0.54));
                 globalAlpha = 1.0f;
                 scale = 1.0f + 0.04f * (float)Math.Sin(u * Math.PI);
                 openness = 1.0f - u;
+                backdropOpacity = MaxBackdropOpacity * (0.45 + 0.55 * u);
             }
             else
             {
-                // Phase 4: brief hold on closed eyelid line, tapering slightly before lock.
-                float u = (float)((t - 0.88) / 0.12);
+                // Phase 4: brief hold on closed eyelid line, fading to pure black right before monitor off.
+                float u = Math.Min(1.0f, (float)((t - 0.88) / 0.12));
                 globalAlpha = 1.0f;
                 scale = 1.0f;
                 openness = 0.0f;
-                lineFade = 1.0f - 0.25f * u;
+                lineFade = 1.0f - u;
+                backdropOpacity = MaxBackdropOpacity;
             }
+
+            UpdateBackdrop(backdropOpacity);
 
             using (var bmp = new Bitmap(CanvasSize, CanvasSize, PixelFormat.Format32bppPArgb))
             {
@@ -206,7 +309,7 @@ namespace Prescience.Daemon
 
                     float cx = CanvasSize / 2f;
                     float cy = CanvasSize / 2f;
-                    float outerR = 76f * scale;
+                    float outerR = 112f * scale;
                     float outerRy = Math.Max(0f, outerR * openness);
                     float ringRx = outerR * 0.72f;
                     float ringRy = Math.Max(0f, ringRx * openness);
@@ -215,8 +318,8 @@ namespace Prescience.Daemon
                     // Soft dark shadow halo behind the disc so the eye reads cleanly on light or dark wallpapers.
                     if (outerRy > 2f)
                     {
-                        using (GraphicsPath haloPath = CreateEyePath(cx, cy, outerR + 10f, outerRy + 8f))
-                        using (var haloBrush = new SolidBrush(Color.FromArgb(75, 0, 0, 0)))
+                        using (GraphicsPath haloPath = CreateEyePath(cx, cy, outerR + 14f, outerRy + 12f))
+                        using (var haloBrush = new SolidBrush(Color.FromArgb(85, 0, 0, 0)))
                         {
                             g.FillPath(haloBrush, haloPath);
                         }
@@ -254,7 +357,7 @@ namespace Prescience.Daemon
                         // Outer sky-blue ring (fades slightly wider at corners as the lid closes).
                         using (GraphicsPath ringPath = CreateEyePath(cx, cy, ringRx, ringRy))
                         {
-                            float strokeWidth = Math.Max(3.5f, (outerR * 0.22f) * (0.45f + 0.55f * openness));
+                            float strokeWidth = Math.Max(5.0f, (outerR * 0.22f) * (0.45f + 0.55f * openness));
                             using (var ringPen = new Pen(AccentColor, strokeWidth))
                             {
                                 ringPen.LineJoin = LineJoin.Round;
@@ -264,13 +367,13 @@ namespace Prescience.Daemon
                             }
                         }
                     }
-                    else
+                    else if (lineFade > 0.01f)
                     {
-                        // Fully closed: sleek horizontal glowing lid line.
+                        // Fully closed: sleek horizontal glowing lid line fading into black.
                         float halfLen = outerR * 0.88f;
                         int alpha = (int)Math.Round(255f * lineFade);
-                        using (var glowPen = new Pen(Color.FromArgb((int)(alpha * 0.35f), AccentColor), 12f))
-                        using (var linePen = new Pen(Color.FromArgb(alpha, AccentColor), 4.5f))
+                        using (var glowPen = new Pen(Color.FromArgb((int)(alpha * 0.35f), AccentColor), 16f))
+                        using (var linePen = new Pen(Color.FromArgb(alpha, AccentColor), 6.0f))
                         {
                             glowPen.StartCap = LineCap.Round;
                             glowPen.EndCap = LineCap.Round;
@@ -283,6 +386,26 @@ namespace Prescience.Daemon
                 }
 
                 PushBitmap(bmp, (byte)Math.Max(0, Math.Min(255, (int)Math.Round(globalAlpha * 255f))));
+            }
+        }
+
+        private void UpdateBackdrop(double opacity)
+        {
+            if (Math.Abs(opacity - _lastBackdropOpacity) < 0.005)
+            {
+                return;
+            }
+            _lastBackdropOpacity = opacity;
+            foreach (BackdropForm backdrop in _backdrops)
+            {
+                try
+                {
+                    backdrop.Opacity = opacity;
+                }
+                catch
+                {
+                    // Ignore teardown races.
+                }
             }
         }
 
@@ -385,6 +508,19 @@ namespace Prescience.Daemon
             {
                 _window.DestroyHandle();
             }
+            foreach (BackdropForm backdrop in _backdrops)
+            {
+                try
+                {
+                    backdrop.Close();
+                    backdrop.Dispose();
+                }
+                catch
+                {
+                    // Ignore teardown races.
+                }
+            }
+            _backdrops.Clear();
         }
     }
 }

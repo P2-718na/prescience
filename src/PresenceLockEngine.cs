@@ -22,13 +22,19 @@ namespace Prescience.Daemon
     // every decision against real keyboard/mouse input.
     internal sealed class PresenceLockEngine : IDisposable
     {
-        private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const double InputGraceSeconds = 2.0;       // input this recent contradicts a "left" report
         private const double LeaveDebounceSeconds = 2.5;    // away report must persist this long before locking
         private const double WakeGraceSeconds = 3.0;        // ignore transient Ready+False during sensor wake-up
         private const double PostPresentCooldownSeconds = 3.0; // ignore sensor drops right after user returned
         private const double FallbackIdleSeconds = 45.0;    // sensor stuck in away after user input -> wait this long before locking
-        private const double DimOpacity = 0.8;
+        private const int MonitorOffToLockMs = 80;
+        private const int LockRetryMs = 200;
+        private const int MaxLockAttempts = 3;
+        private const int PostLockCleanupMs = 300;
+        private const uint WM_SYSCOMMAND = 0x0112;
+        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
+        private static readonly IntPtr SC_MONITORPOWER = new IntPtr(0xF170);
+        private static readonly IntPtr MONITOR_OFF = new IntPtr(2);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct LASTINPUTINFO
@@ -43,20 +49,27 @@ namespace Prescience.Daemon
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool LockWorkStation();
 
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
+
         private readonly bool _dryRun;
         private readonly Action<string> _log;
         private readonly Func<string> _suppressedReason;
         private readonly PresenceOptions _options;
         private readonly Control _ui;
         private readonly System.Windows.Forms.Timer _tick;
+        private readonly System.Windows.Forms.Timer _postBlackoutTimer;
+        private int _postBlackoutStage; // 0 = idle, 1 = committed (waiting to lock), 2 = waiting to dispose blackout
+        private int _lockAttempts;
 
         private SensorReader _reader;
-        private DimOverlay _overlay;
         private LockAnimationOverlay _lockAnim;
         private bool _disposed;
 
         private int _lockDelay;
         private int _dimLead;
+        private ProfileKind _activeProfile = ProfileKind.Default;
         private bool _settingsLogged;
 
         private bool _sensorSeen;
@@ -82,7 +95,7 @@ namespace Prescience.Daemon
             get { return _status; }
         }
 
-        public PresenceLockEngine(bool dryRun, Action<string> log, Func<string> suppressedReason, PresenceOptions options)
+        public PresenceLockEngine(bool dryRun, Action<string> log, Func<string> suppressedReason, PresenceOptions options, ProfileKind initialProfile, ProfileSettings initialSettings)
         {
             _dryRun = dryRun;
             _log = log;
@@ -97,33 +110,13 @@ namespace Prescience.Daemon
             _tick.Interval = 250;
             _tick.Tick += delegate { Evaluate(); };
 
-            ReloadSettings();
+            _postBlackoutTimer = new System.Windows.Forms.Timer();
+            _postBlackoutTimer.Tick += OnPostBlackoutTick;
+
+            ApplyProfile(initialProfile, initialSettings);
         }
 
         // ------------------------------------------------------------ settings
-
-        private static int ReadRegistryDword(string name, int fallback)
-        {
-            try
-            {
-                using (RegistryKey key = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(PrescienceKey, false))
-                {
-                    if (key != null)
-                    {
-                        object val = key.GetValue(name);
-                        if (val != null)
-                        {
-                            return Convert.ToInt32(val);
-                        }
-                    }
-                }
-            }
-            catch
-            {
-                // Ignore registry read failures.
-            }
-            return fallback;
-        }
 
         private static int Clamp(int value, int min, int max)
         {
@@ -132,18 +125,30 @@ namespace Prescience.Daemon
 
         public void ReloadSettings()
         {
-            int lockDelay = Clamp(_options.LockDelaySeconds.HasValue ? _options.LockDelaySeconds.Value : ReadRegistryDword("PresenceLockDelaySeconds", 0), 0, 3600);
-            int dimLead = Clamp(_options.DimLeadSeconds.HasValue ? _options.DimLeadSeconds.Value : ReadRegistryDword("PresenceDimLeadSeconds", 0), 0, 600);
+            ApplyProfile(ProfileKind.Default, ProfileStore.Load(ProfileKind.Default));
+        }
 
-            bool changed = !_settingsLogged || lockDelay != _lockDelay || dimLead != _dimLead;
+        public void ApplyProfile(ProfileKind profile, ProfileSettings settings)
+        {
+            if (settings == null)
+            {
+                settings = new ProfileSettings();
+            }
+
+            int lockDelay = Clamp(_options.LockDelaySeconds.HasValue ? _options.LockDelaySeconds.Value : settings.LockDelaySeconds, 0, 3600);
+            int dimLead = Clamp(_options.DimLeadSeconds.HasValue ? _options.DimLeadSeconds.Value : settings.DimLeadSeconds, 0, 600);
+
+            bool changed = !_settingsLogged || profile != _activeProfile || lockDelay != _lockDelay || dimLead != _dimLead;
+            _activeProfile = profile;
             _lockDelay = lockDelay;
             _dimLead = dimLead;
             _settingsLogged = true;
 
             if (changed)
             {
-                _log("Presence engine active (lock " + (lockDelay == 0 ? "immediately" : "after " + lockDelay + "s") + " after leaving, dim "
-                    + (dimLead == 0 ? "off" : dimLead + "s before lock")
+                _log("Presence engine active [" + ProfileStore.DisplayName(profile) + "] (dim "
+                    + (dimLead == 0 ? "off" : dimLead + "s") + ", lock delay "
+                    + (lockDelay == 0 ? "0s" : lockDelay + "s after dim")
                     + (_dryRun ? ", dry-run" : "") + ").");
             }
 
@@ -291,7 +296,12 @@ namespace Prescience.Daemon
             _lockedThisLeave = false;
             _lastPresentAt = DateTime.UtcNow;
             CancelPending(true);
-            CancelLockAnimation();
+            // Once MONITOR_OFF has been sent (_postBlackoutStage > 0), we are committed to locking so
+            // the PC can never be left black and unlocked.
+            if (_postBlackoutStage == 0)
+            {
+                CancelLockAnimation();
+            }
             _tick.Stop();
             if (wasDebouncing)
             {
@@ -310,7 +320,10 @@ namespace Prescience.Daemon
             _debouncingLeave = false;
             _lockedThisLeave = false;
             CancelPending(true);
-            CancelLockAnimation();
+            if (_postBlackoutStage == 0)
+            {
+                CancelLockAnimation();
+            }
             _graceWait = false;
             _log("Presence: user left.");
 
@@ -339,14 +352,15 @@ namespace Prescience.Daemon
             _pendingStart = DateTime.UtcNow;
             _inputTickAtStart = LastInputTick();
             _dimmed = false;
-            _log("Presence: starting lock countdown (" + (_lockDelay == 0 ? "immediate" : _lockDelay + "s") + ").");
+            int totalWait = _dimLead + _lockDelay;
+            _log("Presence: starting countdown (dim=" + _dimLead + "s, lock delay=" + _lockDelay + "s, total=" + totalWait + "s).");
             Evaluate();
         }
 
         private void CancelPending(bool hideOverlay)
         {
             _pending = false;
-            if (hideOverlay)
+            if (hideOverlay && _dimmed)
             {
                 HideDim();
             }
@@ -378,7 +392,7 @@ namespace Prescience.Daemon
                 return;
             }
 
-            if (_lockAnim != null)
+            if (_lockAnim != null && !_dimmed && _postBlackoutStage == 0)
             {
                 if (LastInputTick() != _inputTickAtStart)
                 {
@@ -412,7 +426,7 @@ namespace Prescience.Daemon
                     _graceWait = true;
                     UpdateStatus();
                 }
-                if (_lockAnim != null)
+                if (_lockAnim != null && _postBlackoutStage == 0)
                 {
                     _log("Presence: auto-lock paused (" + reason + "); animation cancelled.");
                     CancelLockAnimation();
@@ -434,11 +448,12 @@ namespace Prescience.Daemon
                 }
 
                 double elapsed = (DateTime.UtcNow - _pendingStart).TotalSeconds;
-                if (_dimLead > 0 && _lockDelay > 0 && !_dimmed && elapsed >= _lockDelay - _dimLead)
+                int totalWait = _dimLead + _lockDelay;
+                if (_dimLead > 0 && !_dimmed)
                 {
                     ShowDim();
                 }
-                if (elapsed >= _lockDelay)
+                if (elapsed >= totalWait)
                 {
                     FireLock();
                 }
@@ -456,12 +471,20 @@ namespace Prescience.Daemon
 
         private void FireLock()
         {
-            HideDim();
             _pending = false;
             _graceWait = false;
 
             if (_lockAnim != null)
             {
+                if (_dimmed)
+                {
+                    // Seamless transition from the open-eye warning hold straight into closing the eyelid.
+                    _dimmed = false;
+                    _log("Presence: closing lock animation.");
+                    _lockAnim.BeginClose(CompleteLock);
+                    _tick.Start();
+                    UpdateStatus();
+                }
                 return;
             }
 
@@ -481,9 +504,9 @@ namespace Prescience.Daemon
 
         private void CompleteLock()
         {
-            _lockAnim = null;
             if (_disposed || _present)
             {
+                CancelLockAnimation();
                 return;
             }
 
@@ -492,22 +515,95 @@ namespace Prescience.Daemon
 
             if (_dryRun)
             {
-                _log("[DryRun] Presence: would lock the workstation now.");
+                CancelLockAnimation();
+                _log("[DryRun] Presence: would turn off display and lock workstation now.");
+                UpdateStatus();
+                return;
             }
-            else if (!LockWorkStation())
+
+            // Turn off the display right as the screen hits 100% black, wait briefly so the panel
+            // begins powering down, then lock underneath, and finally dispose the black backdrop.
+            if (!PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF))
             {
                 int err = Marshal.GetLastWin32Error();
-                _log("Presence: LockWorkStation() failed with Win32 error " + err + ".");
+                _log("Presence: failed to turn off display (Win32 error " + err + ").");
             }
             else
             {
-                _log("Presence: workstation locked.");
+                _log("Presence: display turned off at end of animation.");
             }
+
+            _postBlackoutStage = 1;
+            _lockAttempts = 0;
+            _postBlackoutTimer.Interval = MonitorOffToLockMs;
+            _postBlackoutTimer.Start();
             UpdateStatus();
+        }
+
+        private void OnPostBlackoutTick(object sender, EventArgs e)
+        {
+            _postBlackoutTimer.Stop();
+            if (_disposed)
+            {
+                EnsureLockIfCommitted();
+                CancelLockAnimation();
+                return;
+            }
+
+            if (_postBlackoutStage == 1)
+            {
+                _lockAttempts++;
+                if (!LockWorkStation())
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    _log("Presence: LockWorkStation() failed (attempt " + _lockAttempts + "/" + MaxLockAttempts + ", Win32 error " + err + ").");
+                    if (_lockAttempts < MaxLockAttempts)
+                    {
+                        _postBlackoutTimer.Interval = LockRetryMs;
+                        _postBlackoutTimer.Start();
+                        return;
+                    }
+                    CancelLockAnimation();
+                }
+                else
+                {
+                    _log("Presence: workstation locked.");
+                    _postBlackoutStage = 2;
+                    _postBlackoutTimer.Interval = PostLockCleanupMs;
+                    _postBlackoutTimer.Start();
+                }
+                UpdateStatus();
+            }
+            else
+            {
+                CancelLockAnimation();
+            }
+        }
+
+        private void EnsureLockIfCommitted()
+        {
+            if (_postBlackoutStage == 1 && !_dryRun)
+            {
+                if (LockWorkStation())
+                {
+                    _log("Presence: workstation locked during shutdown.");
+                }
+                else
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    _log("Presence: LockWorkStation() failed during shutdown (Win32 error " + err + ").");
+                }
+            }
         }
 
         private void CancelLockAnimation()
         {
+            _dimmed = false;
+            _postBlackoutStage = 0;
+            if (_postBlackoutTimer != null)
+            {
+                _postBlackoutTimer.Stop();
+            }
             if (_lockAnim != null)
             {
                 _lockAnim.Dispose();
@@ -515,28 +611,23 @@ namespace Prescience.Daemon
             }
         }
 
-        // ------------------------------------------------------------ dim overlay
+        // ------------------------------------------------------------ warning preview (open eye)
 
         private void ShowDim()
         {
             _dimmed = true;
-            if (_dryRun)
-            {
-                _log("[DryRun] Presence: would dim the screen now.");
-                return;
-            }
             try
             {
-                if (_overlay == null)
+                if (_lockAnim == null)
                 {
-                    _overlay = new DimOverlay(DimOpacity);
+                    _lockAnim = new LockAnimationOverlay(null, true);
                 }
-                _overlay.Show();
-                _log("Presence: screen dimmed.");
+                _log("Presence: showing open-eye warning frame.");
             }
             catch (Exception ex)
             {
-                _log("Presence: dim overlay failed: " + ex.Message);
+                _dimmed = false;
+                _log("Presence: warning preview failed: " + ex.Message);
             }
         }
 
@@ -544,14 +635,10 @@ namespace Prescience.Daemon
         {
             bool wasDimmed = _dimmed;
             _dimmed = false;
-            if (_overlay != null)
+            if (wasDimmed && _postBlackoutStage == 0)
             {
-                _overlay.Dispose();
-                _overlay = null;
-                if (wasDimmed)
-                {
-                    _log("Presence: dim overlay removed.");
-                }
+                CancelLockAnimation();
+                _log("Presence: warning preview cancelled.");
             }
         }
 
@@ -617,88 +704,13 @@ namespace Prescience.Daemon
             }
             _disposed = true;
             StopReader();
+            EnsureLockIfCommitted();
+            _postBlackoutTimer.Stop();
+            _postBlackoutTimer.Dispose();
             _tick.Stop();
             _tick.Dispose();
             CancelLockAnimation();
-            HideDim();
             _ui.Dispose();
-        }
-    }
-
-    // Semi-transparent, click-through, topmost black overlay on every monitor.
-    internal sealed class DimOverlay : IDisposable
-    {
-        private readonly List<Form> _forms = new List<Form>();
-        private readonly double _opacity;
-
-        private sealed class OverlayForm : Form
-        {
-            private const int WS_EX_TRANSPARENT = 0x00000020;
-            private const int WS_EX_TOOLWINDOW = 0x00000080;
-            private const int WS_EX_LAYERED = 0x00080000;
-            private const int WS_EX_NOACTIVATE = 0x08000000;
-
-            public OverlayForm(Rectangle bounds, double opacity)
-            {
-                FormBorderStyle = FormBorderStyle.None;
-                StartPosition = FormStartPosition.Manual;
-                Bounds = bounds;
-                BackColor = Color.Black;
-                Opacity = opacity;
-                ShowInTaskbar = false;
-                TopMost = true;
-            }
-
-            protected override bool ShowWithoutActivation
-            {
-                get { return true; }
-            }
-
-            protected override CreateParams CreateParams
-            {
-                get
-                {
-                    CreateParams cp = base.CreateParams;
-                    cp.ExStyle |= WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE;
-                    return cp;
-                }
-            }
-        }
-
-        public DimOverlay(double opacity)
-        {
-            _opacity = opacity;
-        }
-
-        public void Show()
-        {
-            if (_forms.Count > 0)
-            {
-                return;
-            }
-            foreach (Screen screen in Screen.AllScreens)
-            {
-                var form = new OverlayForm(screen.Bounds, _opacity);
-                _forms.Add(form);
-                form.Show();
-            }
-        }
-
-        public void Dispose()
-        {
-            foreach (Form form in _forms)
-            {
-                try
-                {
-                    form.Close();
-                    form.Dispose();
-                }
-                catch
-                {
-                    // Ignore teardown races.
-                }
-            }
-            _forms.Clear();
         }
     }
 }

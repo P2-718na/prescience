@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -17,6 +18,7 @@ namespace Prescience.Daemon
         private const int WM_POWERBROADCAST = 0x0218;
         private const int WM_DEVICECHANGE = 0x0219;
         private const int WM_PRESCIENCE_CONFIG_CHANGED = 0x8001;
+        private const int WM_PRESCIENCE_NETWORK_CHANGED = 0x8002;
         private const int PBT_POWERSETTINGCHANGE = 0x8013;
         private const int DBT_DEVNODES_CHANGED = 0x0007;
         private const int DEVICE_NOTIFY_WINDOW_HANDLE = 0;
@@ -152,6 +154,7 @@ namespace Prescience.Daemon
         private readonly string _logPath;
         private readonly System.Windows.Forms.Timer _blocklistTimer;
         private readonly System.Windows.Forms.Timer _displayDebounceTimer;
+        private readonly System.Windows.Forms.Timer _networkPollTimer;
         private readonly EventWaitHandle _configChangedEvent;
         private RegisteredWaitHandle _configChangedWait;
         private DateTime _lastBlocklistWriteUtc = DateTime.MinValue;
@@ -160,6 +163,9 @@ namespace Prescience.Daemon
         private bool _externalMonitorConnected;
         private bool _disableOnExternalMonitor;
         private bool _disableLidLockOnExternalMonitor;
+        private ProfileKind _activeProfile = ProfileKind.Default;
+        private string _activeSsid;
+        private bool _profileLogged;
         private bool _holdingDisplayRequired;
         private bool _manualPause;
         private bool _manualLidPause;
@@ -170,6 +176,11 @@ namespace Prescience.Daemon
 
         public event Action<bool, string> StatusChanged;
         public event Action<string> PresenceChanged;
+
+        public string ActiveProfileName
+        {
+            get { return ProfileStore.DisplayName(_activeProfile); }
+        }
 
         public string PresenceStatus
         {
@@ -238,8 +249,13 @@ namespace Prescience.Daemon
             }
 
             _externalMonitorConnected = HasExternalMonitorConnected();
-            _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
-            _disableLidLockOnExternalMonitor = IsDisableLidLockOnExternalMonitorEnabled();
+            _activeSsid = WifiHelper.GetConnectedSsid();
+            _activeProfile = ProfileStore.ResolveProfile(_activeSsid);
+            ProfileSettings initialSettings = ProfileStore.Load(_activeProfile);
+            _disableOnExternalMonitor = initialSettings.DisablePresenceOnExternalMonitor;
+            _disableLidLockOnExternalMonitor = initialSettings.DisableLidLockOnExternalMonitor;
+            Log("Active profile: " + ProfileStore.DisplayName(_activeProfile) + (string.IsNullOrEmpty(_activeSsid) ? " (no Wi-Fi)" : " (Wi-Fi: " + _activeSsid + ")"));
+            _profileLogged = true;
             LoadBlocklistIfChanged();
 
             _configChangedEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ConfigChangedEventName);
@@ -258,6 +274,14 @@ namespace Prescience.Daemon
                 EvaluateAutoLockSuppression();
             };
 
+            _networkPollTimer = new System.Windows.Forms.Timer();
+            _networkPollTimer.Interval = 30000;
+            _networkPollTimer.Tick += (s, e) => RefreshProfile(false);
+            _networkPollTimer.Start();
+
+            NetworkChange.NetworkAddressChanged += OnNetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+
             SyncBlocklistTimer();
             EvaluateAutoLockSuppression();
 
@@ -265,7 +289,9 @@ namespace Prescience.Daemon
                 dryRun,
                 Log,
                 () => _holdingDisplayRequired ? (_pauseReason ?? "paused") : null,
-                presenceOptions);
+                presenceOptions,
+                _activeProfile,
+                initialSettings);
             _presenceEngine.PresenceChanged += s =>
             {
                 Action<string> handler = PresenceChanged;
@@ -274,6 +300,69 @@ namespace Prescience.Daemon
                     handler(s);
                 }
             };
+        }
+
+        private void OnNetworkChanged(object sender, EventArgs e)
+        {
+            PostNetworkChanged();
+        }
+
+        private void OnNetworkAvailabilityChanged(object sender, NetworkAvailabilityEventArgs e)
+        {
+            PostNetworkChanged();
+        }
+
+        private void PostNetworkChanged()
+        {
+            try
+            {
+                IntPtr hwnd = this.Handle;
+                if (hwnd != IntPtr.Zero)
+                {
+                    PostMessage(hwnd, WM_PRESCIENCE_NETWORK_CHANGED, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+            catch
+            {
+                // Ignore handle race during shutdown.
+            }
+        }
+
+        private void RefreshProfile(bool forceReloadSettings)
+        {
+            string ssid = WifiHelper.GetConnectedSsid();
+            ProfileKind profile = ProfileStore.ResolveProfile(ssid);
+            bool profileChanged = !_profileLogged || profile != _activeProfile || !string.Equals(ssid, _activeSsid, StringComparison.Ordinal);
+
+            if (!profileChanged && !forceReloadSettings)
+            {
+                return;
+            }
+
+            _activeSsid = ssid;
+            _activeProfile = profile;
+            _profileLogged = true;
+
+            ProfileSettings settings = ProfileStore.Load(profile);
+            _disableOnExternalMonitor = settings.DisablePresenceOnExternalMonitor;
+            _disableLidLockOnExternalMonitor = settings.DisableLidLockOnExternalMonitor;
+
+            if (profileChanged)
+            {
+                Log("Active profile: " + ProfileStore.DisplayName(profile) + (string.IsNullOrEmpty(ssid) ? " (no Wi-Fi)" : " (Wi-Fi: " + ssid + ")"));
+            }
+
+            if (_presenceEngine != null)
+            {
+                _presenceEngine.ApplyProfile(profile, settings);
+            }
+
+            EvaluateAutoLockSuppression();
+            Action<bool, string> handler = StatusChanged;
+            if (handler != null)
+            {
+                handler(_holdingDisplayRequired, _pauseReason);
+            }
         }
 
         private void OnConfigChangedSignal(object state, bool timedOut)
@@ -593,17 +682,15 @@ namespace Prescience.Daemon
                 _displayDebounceTimer.Stop();
                 _displayDebounceTimer.Start();
             }
+            else if (m.Msg == WM_PRESCIENCE_NETWORK_CHANGED)
+            {
+                RefreshProfile(false);
+            }
             else if (m.Msg == WM_PRESCIENCE_CONFIG_CHANGED)
             {
-                _disableOnExternalMonitor = IsDisableOnExternalMonitorEnabled();
-                _disableLidLockOnExternalMonitor = IsDisableLidLockOnExternalMonitorEnabled();
                 LoadBlocklistIfChanged();
                 SyncBlocklistTimer();
-                EvaluateAutoLockSuppression();
-                if (_presenceEngine != null)
-                {
-                    _presenceEngine.ReloadSettings();
-                }
+                RefreshProfile(true);
             }
 
             base.WndProc(ref m);
@@ -651,7 +738,7 @@ namespace Prescience.Daemon
                 {
                     Log((_dryRun ? "[DryRun] " : "") + "Lid closed while lid auto-lock is paused -> skipping LockWorkStation().");
                 }
-                else if (IsDisableLidLockOnExternalMonitorEnabled())
+                else if (_disableLidLockOnExternalMonitor)
                 {
                     _externalMonitorConnected = HasExternalMonitorConnected();
                     if (_externalMonitorConnected)
@@ -691,6 +778,13 @@ namespace Prescience.Daemon
 
         public void Dispose()
         {
+            NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+            NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+            if (_networkPollTimer != null)
+            {
+                _networkPollTimer.Stop();
+                _networkPollTimer.Dispose();
+            }
             if (_presenceEngine != null)
             {
                 _presenceEngine.Dispose();

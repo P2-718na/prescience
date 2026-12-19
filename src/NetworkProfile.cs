@@ -1,0 +1,318 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32;
+
+namespace Prescience
+{
+    internal enum ProfileKind
+    {
+        Default = 0,
+        Home = 1
+    }
+
+    internal sealed class ProfileSettings
+    {
+        public int LockDelaySeconds;
+        public int DimLeadSeconds;
+        public bool DisablePresenceOnExternalMonitor;
+        public bool DisableLidLockOnExternalMonitor;
+        public List<string> Ssids = new List<string>();
+    }
+
+    internal static class WifiHelper
+    {
+        private const int WlanInterfaceStateConnected = 1;
+        private const int WlanIntfOpcodeCurrentConnection = 7;
+        private const int InterfaceInfoSize = 532; // GUID(16) + WCHAR[256](512) + WLAN_INTERFACE_STATE(4)
+
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanOpenHandle(uint dwClientVersion, IntPtr pReserved, out uint pdwNegotiatedVersion, out IntPtr phClientHandle);
+
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanCloseHandle(IntPtr hClientHandle, IntPtr pReserved);
+
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanEnumInterfaces(IntPtr hClientHandle, IntPtr pReserved, out IntPtr ppInterfaceList);
+
+        [DllImport("wlanapi.dll")]
+        private static extern uint WlanQueryInterface(
+            IntPtr hClientHandle,
+            ref Guid pInterfaceGuid,
+            int OpCode,
+            IntPtr pReserved,
+            out uint pdwDataSize,
+            out IntPtr ppData,
+            out int pWlanOpcodeValueType);
+
+        [DllImport("wlanapi.dll")]
+        private static extern void WlanFreeMemory(IntPtr pMemory);
+
+        /// <summary>
+        /// Returns the currently connected Wi-Fi SSID (trimmed), or null if disconnected or unavailable.
+        /// Uses wlanapi.dll directly so it works identically on every Windows UI language without spawning netsh.
+        /// </summary>
+        public static string GetConnectedSsid()
+        {
+            uint negotiatedVersion;
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                if (WlanOpenHandle(2, IntPtr.Zero, out negotiatedVersion, out handle) != 0 || handle == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                IntPtr listPtr;
+                if (WlanEnumInterfaces(handle, IntPtr.Zero, out listPtr) != 0 || listPtr == IntPtr.Zero)
+                {
+                    return null;
+                }
+
+                try
+                {
+                    int count = Marshal.ReadInt32(listPtr, 0);
+                    for (int i = 0; i < count; i++)
+                    {
+                        IntPtr itemPtr = new IntPtr(listPtr.ToInt64() + 8 + (i * InterfaceInfoSize));
+                        Guid ifaceGuid = (Guid)Marshal.PtrToStructure(itemPtr, typeof(Guid));
+                        int state = Marshal.ReadInt32(itemPtr, 528);
+                        if (state != WlanInterfaceStateConnected)
+                        {
+                            continue;
+                        }
+
+                        uint dataSize;
+                        IntPtr dataPtr;
+                        int valueType;
+                        uint rc = WlanQueryInterface(
+                            handle,
+                            ref ifaceGuid,
+                            WlanIntfOpcodeCurrentConnection,
+                            IntPtr.Zero,
+                            out dataSize,
+                            out dataPtr,
+                            out valueType);
+
+                        if (rc != 0 || dataPtr == IntPtr.Zero)
+                        {
+                            continue;
+                        }
+
+                        try
+                        {
+                            // WLAN_CONNECTION_ATTRIBUTES layout:
+                            //   isState (4) + wlanConnectionMode (4) + strProfileName (512)
+                            //   wlanAssociationAttributes.dot11Ssid: uSSIDLength (4 @ 520), ucSSID[32] (@ 524)
+                            uint ssidLen = (uint)Marshal.ReadInt32(dataPtr, 520);
+                            if (ssidLen > 0 && ssidLen <= 32)
+                            {
+                                var bytes = new byte[ssidLen];
+                                Marshal.Copy(new IntPtr(dataPtr.ToInt64() + 524), bytes, 0, (int)ssidLen);
+                                string ssid = Encoding.UTF8.GetString(bytes).Trim();
+                                if (ssid.Length > 0)
+                                {
+                                    return ssid;
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            WlanFreeMemory(dataPtr);
+                        }
+                    }
+                }
+                finally
+                {
+                    WlanFreeMemory(listPtr);
+                }
+            }
+            catch
+            {
+                // Ignore WLAN errors on machines without Wi-Fi or when the service is stopped.
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    try { WlanCloseHandle(handle, IntPtr.Zero); } catch { }
+                }
+            }
+
+            return null;
+        }
+    }
+
+    internal static class ProfileStore
+    {
+        public const string PrescienceKey = @"SOFTWARE\Prescience";
+        private const string HomeSubKey = @"SOFTWARE\Prescience\Profiles\Home";
+        private const string LegacyVlsPluggedInKey = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor\UserSettings\PluggedIn";
+
+        public static string DisplayName(ProfileKind kind)
+        {
+            return kind == ProfileKind.Home ? "Home" : "Work / Default";
+        }
+
+        private static string SubKeyFor(ProfileKind kind)
+        {
+            return kind == ProfileKind.Home ? HomeSubKey : PrescienceKey;
+        }
+
+        public static ProfileSettings Load(ProfileKind kind)
+        {
+            ProfileSettings defaults = LoadDefault();
+            if (kind == ProfileKind.Default)
+            {
+                return defaults;
+            }
+
+            var settings = new ProfileSettings
+            {
+                LockDelaySeconds = Clamp(ReadDword(HomeSubKey, "PresenceLockDelaySeconds", defaults.LockDelaySeconds), 0, 3600),
+                DimLeadSeconds = Clamp(ReadDword(HomeSubKey, "PresenceDimLeadSeconds", defaults.DimLeadSeconds), 0, 600),
+                DisablePresenceOnExternalMonitor = ReadDword(HomeSubKey, "DisablePresenceOnExternalMonitor", defaults.DisablePresenceOnExternalMonitor ? 1 : 0) != 0,
+                DisableLidLockOnExternalMonitor = ReadDword(HomeSubKey, "DisableLidLockWithExternalMonitor", defaults.DisableLidLockOnExternalMonitor ? 1 : 0) != 0,
+                Ssids = ReadMultiString(HomeSubKey, "Ssids")
+            };
+            return settings;
+        }
+
+        private static ProfileSettings LoadDefault()
+        {
+            int disablePresenceExt = ReadDword(PrescienceKey, "DisablePresenceOnExternalMonitor", -1);
+            if (disablePresenceExt == -1)
+            {
+                disablePresenceExt = ReadDword(LegacyVlsPluggedInKey, "EnableWithExternalMonitor", 1) == 0 ? 1 : 0;
+            }
+
+            return new ProfileSettings
+            {
+                LockDelaySeconds = Clamp(ReadDword(PrescienceKey, "PresenceLockDelaySeconds", 0), 0, 3600),
+                DimLeadSeconds = Clamp(ReadDword(PrescienceKey, "PresenceDimLeadSeconds", 0), 0, 600),
+                DisablePresenceOnExternalMonitor = disablePresenceExt != 0,
+                DisableLidLockOnExternalMonitor = ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0,
+                Ssids = new List<string>()
+            };
+        }
+
+        public static void Save(ProfileKind kind, ProfileSettings settings)
+        {
+            string subKey = SubKeyFor(kind);
+            using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey key = hklm.CreateSubKey(subKey))
+            {
+                key.SetValue("PresenceLockDelaySeconds", Clamp(settings.LockDelaySeconds, 0, 3600), RegistryValueKind.DWord);
+                key.SetValue("PresenceDimLeadSeconds", Clamp(settings.DimLeadSeconds, 0, 600), RegistryValueKind.DWord);
+                key.SetValue("DisablePresenceOnExternalMonitor", settings.DisablePresenceOnExternalMonitor ? 1 : 0, RegistryValueKind.DWord);
+                key.SetValue("DisableLidLockWithExternalMonitor", settings.DisableLidLockOnExternalMonitor ? 1 : 0, RegistryValueKind.DWord);
+                if (kind == ProfileKind.Home)
+                {
+                    var clean = NormalizeSsids(settings.Ssids);
+                    key.SetValue("Ssids", clean.ToArray(), RegistryValueKind.MultiString);
+                }
+            }
+        }
+
+        public static ProfileKind ResolveProfile(string connectedSsid)
+        {
+            if (string.IsNullOrEmpty(connectedSsid))
+            {
+                return ProfileKind.Default;
+            }
+            string target = connectedSsid.Trim();
+            if (target.Length == 0)
+            {
+                return ProfileKind.Default;
+            }
+
+            if (ContainsSsid(ReadMultiString(HomeSubKey, "Ssids"), target))
+            {
+                return ProfileKind.Home;
+            }
+            return ProfileKind.Default;
+        }
+
+        private static bool ContainsSsid(List<string> list, string target)
+        {
+            foreach (string entry in list)
+            {
+                if (string.Equals(entry.Trim(), target, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static List<string> NormalizeSsids(IEnumerable<string> raw)
+        {
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (raw == null)
+            {
+                return result;
+            }
+            foreach (string item in raw)
+            {
+                if (item == null)
+                {
+                    continue;
+                }
+                string trimmed = item.Trim();
+                if (trimmed.Length > 0 && seen.Add(trimmed))
+                {
+                    result.Add(trimmed);
+                }
+            }
+            return result;
+        }
+
+        private static int ReadDword(string subKey, string name, int fallback)
+        {
+            try
+            {
+                using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (RegistryKey key = hklm.OpenSubKey(subKey, false))
+                {
+                    if (key == null) return fallback;
+                    object val = key.GetValue(name);
+                    return val != null ? Convert.ToInt32(val) : fallback;
+                }
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        private static List<string> ReadMultiString(string subKey, string name)
+        {
+            var result = new List<string>();
+            try
+            {
+                using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (RegistryKey key = hklm.OpenSubKey(subKey, false))
+                {
+                    if (key == null) return result;
+                    string[] values = key.GetValue(name) as string[];
+                    if (values != null)
+                    {
+                        return NormalizeSsids(values);
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore read failures.
+            }
+            return result;
+        }
+
+        private static int Clamp(int value, int min, int max)
+        {
+            return value < min ? min : (value > max ? max : value);
+        }
+    }
+}

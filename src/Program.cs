@@ -85,6 +85,10 @@ namespace Prescience
                 }
             }
 
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => LogCrash("UI ThreadException", e.Exception, runConfig);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash("UnhandledException", e.ExceptionObject as Exception, runConfig);
+
             if (previewAnim)
             {
                 Application.EnableVisualStyles();
@@ -238,6 +242,32 @@ namespace Prescience
             {
                 ShowWindow(hwnd, SW_RESTORE);
                 SetForegroundWindow(hwnd);
+            }
+        }
+
+        private static void LogCrash(string kind, Exception ex, bool showDialog)
+        {
+            string details = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + kind + "] "
+                + (ex != null ? ex.ToString() : "(unknown exception)");
+            try
+            {
+                PrescienceMonitor.WriteLog(@"C:\ProgramData\Prescience\crash.log", details);
+            }
+            catch
+            {
+                // Ignore logging errors during crash handling.
+            }
+            if (showDialog && ex != null)
+            {
+                try
+                {
+                    MessageBox.Show(ex.Message + "\r\n\r\nDetails written to C:\\ProgramData\\Prescience\\crash.log",
+                        "Prescience Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch
+                {
+                    // Ignore UI errors during crash handling.
+                }
             }
         }
 
@@ -422,11 +452,11 @@ namespace Prescience
                 statusText = "Active";
             }
 
-            _statusMenuItem.Text = "Status: " + statusText;
+            _statusMenuItem.Text = "Status: " + statusText + " [" + _monitor.ActiveProfileName + "]";
             _pausePresenceMenuItem.Checked = _monitor.ManualPause;
             _pauseLidMenuItem.Checked = _monitor.ManualLidPause;
 
-            string tooltip = "Prescience - " + statusText;
+            string tooltip = "Prescience [" + _monitor.ActiveProfileName + "] - " + statusText;
             if (tooltip.Length >= 64)
             {
                 tooltip = tooltip.Substring(0, 60) + "...";
