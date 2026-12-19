@@ -66,6 +66,10 @@ if (-not (Test-Path -LiteralPath $buildDir)) {
 $programSource = Join-Path $srcDir "Program.cs"
 $daemonSource = Join-Path $srcDir "PrescienceDaemon.cs"
 $configSource = Join-Path $srcDir "PrescienceConfig.cs"
+$sensorSource = Join-Path $srcDir "PresenceSensor.cs"
+$engineSource = Join-Path $srcDir "PresenceLockEngine.cs"
+$animSource = Join-Path $srcDir "LockAnimationOverlay.cs"
+$profileSource = Join-Path $srcDir "NetworkProfile.cs"
 $manifest = Join-Path $srcDir "Prescience.manifest"
 $iconPath = Join-Path $PSScriptRoot "assets\prescience.ico"
 $outExe = Join-Path $buildDir "Prescience.exe"
@@ -79,7 +83,11 @@ $outExe = Join-Path $buildDir "Prescience.exe"
     "/out:$outExe" `
     "$programSource" `
     "$daemonSource" `
-    "$configSource"
+    "$configSource" `
+    "$sensorSource" `
+    "$engineSource" `
+    "$animSource" `
+    "$profileSource"
 if ($LASTEXITCODE -ne 0) {
     throw "Failed to compile Prescience.exe (exit code $LASTEXITCODE)."
 }

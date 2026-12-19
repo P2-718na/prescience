@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.ServiceProcess;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace Prescience.Config
 {
@@ -14,30 +12,34 @@ namespace Prescience.Config
     {
         public const string WindowTitle = "Prescience — Presence & Lid Lock Config";
 
-        private const string SoftwareBase = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor";
-        private const string ServiceBase = @"SYSTEM\CurrentControlSet\Services\EllipticVLS";
-        private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const string BlocklistPath = @"C:\ProgramData\Prescience\disable_autolock_apps.txt";
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
         private const string ConfigChangedEventName = @"Local\PrescienceConfigChanged";
-        private const string ServiceName = "EllipticVLS";
+
+        private sealed class ProfileTabControls
+        {
+            public ProfileKind Kind;
+            public GroupBox GrpTimings;
+            public NumericUpDown NumLockDelay;
+            public NumericUpDown NumDimLead;
+            public CheckBox ChkDisablePresenceExt;
+            public CheckBox ChkDisableLidExt;
+            public ListBox LstSsids;
+            public ComboBox CmbSsidInput;
+        }
 
         private IntPtr _iconHandle;
         private Icon _formIcon;
 
-        private NumericUpDown _numAcLock;
-        private NumericUpDown _numAcDim;
-        private NumericUpDown _numDcLock;
-        private NumericUpDown _numDcDim;
+        private Label _lblWifiBanner;
+        private CheckBox _chkUseThinkPadEngine;
+        private TabControl _tabs;
+        private readonly ProfileTabControls[] _profileControls = new ProfileTabControls[2];
+        private string _currentSsid;
 
-        private CheckBox _chkAllowSleepNever;
-        private CheckBox _chkDisableOnExtMonitor;
-        private CheckBox _chkDisableLidLockOnExtMonitor;
-
-        private ListBox _lstOverrides;
-        private ComboBox _cmbProcessInput;
         private ListBox _lstDisableApps;
         private ComboBox _cmbDisableAppInput;
+        private Button _btnSaveAll;
         private Label _lblStatus;
 
         public MainForm()
@@ -48,7 +50,7 @@ namespace Prescience.Config
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(490, 676);
+            ClientSize = new Size(510, 666);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildUi();
@@ -75,157 +77,48 @@ namespace Prescience.Config
 
         private void BuildUi()
         {
-            // 1. Presence Sensing — Lock Timings
-            var grpTimings = new GroupBox
+            _lblWifiBanner = new Label
             {
-                Text = "Presence Sensing — Lock Timings (seconds)",
-                Location = new Point(12, 10),
-                Size = new Size(466, 88)
+                Location = new Point(14, 10),
+                Size = new Size(482, 22),
+                Font = new Font("Segoe UI", 9F, FontStyle.Bold),
+                ForeColor = Color.FromArgb(20, 32, 48)
             };
 
-            var lblAc = new Label { Text = "Plugged In (AC):", Location = new Point(14, 24), AutoSize = true };
-            var lblAcLock = new Label { Text = "Away timeout:", Location = new Point(134, 24), AutoSize = true };
-            _numAcLock = new NumericUpDown { Location = new Point(226, 21), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblAcDim = new Label { Text = "Dim duration:", Location = new Point(302, 24), AutoSize = true };
-            _numAcDim = new NumericUpDown { Location = new Point(388, 21), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
-
-            var lblDc = new Label { Text = "On Battery (DC):", Location = new Point(14, 54), AutoSize = true };
-            var lblDcLock = new Label { Text = "Away timeout:", Location = new Point(134, 54), AutoSize = true };
-            _numDcLock = new NumericUpDown { Location = new Point(226, 51), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblDcDim = new Label { Text = "Dim duration:", Location = new Point(302, 54), AutoSize = true };
-            _numDcDim = new NumericUpDown { Location = new Point(388, 51), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
-
-            grpTimings.Controls.AddRange(new Control[]
+            _tabs = new TabControl
             {
-                lblAc, lblAcLock, _numAcLock, lblAcDim, _numAcDim,
-                lblDc, lblDcLock, _numDcLock, lblDcDim, _numDcDim
-            });
-
-            // 2. Presence Sensing — Behavior
-            var grpPresenceBehavior = new GroupBox
-            {
-                Text = "Presence Sensing — Behavior",
-                Location = new Point(12, 104),
-                Size = new Size(466, 76)
+                Location = new Point(12, 36),
+                Size = new Size(486, 350)
             };
 
-            _chkAllowSleepNever = new CheckBox
-            {
-                Text = "Allow presence lock when Sleep is set to 'Never'",
-                Location = new Point(14, 22),
-                Size = new Size(438, 22)
-            };
+            _profileControls[0] = BuildProfileTab(ProfileKind.Home, "At Home");
+            _profileControls[1] = BuildProfileTab(ProfileKind.Default, "At Work / Default");
 
-            _chkDisableOnExtMonitor = new CheckBox
-            {
-                Text = "Disable presence auto-lock when an external monitor is connected",
-                Location = new Point(14, 46),
-                Size = new Size(438, 22)
-            };
-
-            grpPresenceBehavior.Controls.Add(_chkAllowSleepNever);
-            grpPresenceBehavior.Controls.Add(_chkDisableOnExtMonitor);
-
-            // 3. Lid Closing — Workstation Lock
-            var grpLidBehavior = new GroupBox
-            {
-                Text = "Lid Closing — Workstation Lock",
-                Location = new Point(12, 186),
-                Size = new Size(466, 52)
-            };
-
-            _chkDisableLidLockOnExtMonitor = new CheckBox
-            {
-                Text = "Disable lid-close lock when an external monitor is connected",
-                Location = new Point(14, 22),
-                Size = new Size(438, 22)
-            };
-
-            grpLidBehavior.Controls.Add(_chkDisableLidLockOnExtMonitor);
-
-            // 4. Presence Sensing — Powercfg Display Request Overrides
-            var grpOverrides = new GroupBox
-            {
-                Text = "Presence Sensing — Ignored DISPLAY Wake Requests (powercfg)",
-                Location = new Point(12, 244),
-                Size = new Size(466, 176)
-            };
-
-            _lstOverrides = new ListBox
-            {
-                Location = new Point(14, 22),
-                Size = new Size(438, 74)
-            };
-
-            _cmbProcessInput = new ComboBox
-            {
-                Location = new Point(14, 104),
-                Size = new Size(276, 24),
-                DropDownStyle = ComboBoxStyle.DropDown
-            };
-
-            var btnAddOverride = new Button
-            {
-                Text = "Add",
-                Location = new Point(298, 103),
-                Size = new Size(72, 25)
-            };
-            btnAddOverride.Click += (s, e) => AddOverride();
-
-            var btnBrowse = new Button
-            {
-                Text = "Browse...",
-                Location = new Point(376, 103),
-                Size = new Size(76, 25)
-            };
-            btnBrowse.Click += (s, e) => BrowseProcessInto(_cmbProcessInput);
-
-            var btnRemoveOverride = new Button
-            {
-                Text = "Remove Selected",
-                Location = new Point(14, 136),
-                Size = new Size(130, 26)
-            };
-            btnRemoveOverride.Click += (s, e) => RemoveSelectedOverride();
-
-            var btnRefresh = new Button
-            {
-                Text = "Refresh Active Apps",
-                Location = new Point(312, 136),
-                Size = new Size(140, 26)
-            };
-            btnRefresh.Click += (s, e) => RefreshOverridesAndActive();
-
-            grpOverrides.Controls.AddRange(new Control[]
-            {
-                _lstOverrides, _cmbProcessInput, btnAddOverride, btnBrowse, btnRemoveOverride, btnRefresh
-            });
-
-            // 5. Presence Sensing — Apps That Pause Auto-Lock While Running
+            // Shared: Apps That Pause Auto-Lock While Running
             var grpDisableApps = new GroupBox
             {
-                Text = "Presence Sensing — Apps That Pause Auto-Lock While Running",
-                Location = new Point(12, 426),
-                Size = new Size(466, 176)
+                Text = "Apps That Pause Auto-Lock While Running (all profiles)",
+                Location = new Point(12, 394),
+                Size = new Size(486, 174)
             };
 
             _lstDisableApps = new ListBox
             {
                 Location = new Point(14, 22),
-                Size = new Size(438, 74)
+                Size = new Size(458, 74)
             };
 
             _cmbDisableAppInput = new ComboBox
             {
                 Location = new Point(14, 104),
-                Size = new Size(276, 24),
+                Size = new Size(296, 24),
                 DropDownStyle = ComboBoxStyle.DropDown
             };
 
             var btnAddDisableApp = new Button
             {
                 Text = "Add",
-                Location = new Point(298, 103),
+                Location = new Point(318, 103),
                 Size = new Size(72, 25)
             };
             btnAddDisableApp.Click += (s, e) => AddDisableApp();
@@ -233,7 +126,7 @@ namespace Prescience.Config
             var btnBrowseDisableApp = new Button
             {
                 Text = "Browse...",
-                Location = new Point(376, 103),
+                Location = new Point(396, 103),
                 Size = new Size(76, 25)
             };
             btnBrowseDisableApp.Click += (s, e) => BrowseProcessInto(_cmbDisableAppInput);
@@ -249,7 +142,7 @@ namespace Prescience.Config
             var btnRefreshDisableApps = new Button
             {
                 Text = "Refresh Running Apps",
-                Location = new Point(312, 136),
+                Location = new Point(332, 136),
                 Size = new Size(140, 26)
             };
             btnRefreshDisableApps.Click += (s, e) => RefreshDisableAppsAndRunning();
@@ -259,73 +152,315 @@ namespace Prescience.Config
                 _lstDisableApps, _cmbDisableAppInput, btnAddDisableApp, btnBrowseDisableApp, btnRemoveDisableApp, btnRefreshDisableApps
             });
 
-            var btnSaveAll = new Button
+            _chkUseThinkPadEngine = new CheckBox
             {
-                Text = "Save All && Restart Sensor",
-                Location = new Point(12, 610),
-                Size = new Size(466, 32)
+                Text = "Use default ThinkPad presence engine instead of Prescience",
+                Location = new Point(14, 578),
+                Size = new Size(482, 22)
             };
-            btnSaveAll.Click += (s, e) => SaveAllAndRestart();
+            _chkUseThinkPadEngine.CheckedChanged += (s, e) => UpdateTimingControlsEnabled();
+
+            _btnSaveAll = new Button
+            {
+                Text = "Save All",
+                Location = new Point(12, 606),
+                Size = new Size(486, 32)
+            };
+            _btnSaveAll.Click += (s, e) => SaveAll();
 
             _lblStatus = new Label
             {
                 Text = "Ready.",
-                Location = new Point(14, 648),
-                Size = new Size(462, 20),
+                Location = new Point(14, 642),
+                Size = new Size(482, 18),
                 ForeColor = SystemColors.GrayText
             };
 
             Controls.AddRange(new Control[]
             {
-                grpTimings, grpPresenceBehavior, grpLidBehavior, grpOverrides, grpDisableApps, btnSaveAll, _lblStatus
+                _lblWifiBanner, _tabs, grpDisableApps, _chkUseThinkPadEngine, _btnSaveAll, _lblStatus
             });
+        }
+
+        private ProfileTabControls BuildProfileTab(ProfileKind kind, string title)
+        {
+            var page = new TabPage(title) { UseVisualStyleBackColor = true };
+            var ctrl = new ProfileTabControls { Kind = kind };
+
+            // 1. Presence Sensing — Dim Duration & Lock Delay
+            var grpTimings = new GroupBox
+            {
+                Text = "Presence Sensing — Timings (seconds)",
+                Location = new Point(10, 10),
+                Size = new Size(458, 72)
+            };
+            ctrl.GrpTimings = grpTimings;
+
+            var lblDimLead = new Label { Text = "Dim duration:", Location = new Point(14, 24), AutoSize = true };
+            ctrl.NumDimLead = new NumericUpDown { Location = new Point(102, 21), Width = 64, Minimum = 0, Maximum = 600, Value = 0 };
+            var lblLockDelay = new Label { Text = "Lock delay:", Location = new Point(226, 24), AutoSize = true };
+            ctrl.NumLockDelay = new NumericUpDown { Location = new Point(298, 21), Width = 64, Minimum = 0, Maximum = 3600, Value = 0 };
+            var lblTimingHint = new Label
+            {
+                Text = "Shows the open-eye preview for Dim duration, then waits Lock delay before locking.",
+                Location = new Point(14, 48),
+                Size = new Size(432, 16),
+                ForeColor = SystemColors.GrayText
+            };
+
+            grpTimings.Controls.AddRange(new Control[]
+            {
+                lblDimLead, ctrl.NumDimLead, lblLockDelay, ctrl.NumLockDelay, lblTimingHint
+            });
+
+            // 2. External Monitor Behavior
+            var grpBehavior = new GroupBox
+            {
+                Text = "External Monitor Behavior",
+                Location = new Point(10, 88),
+                Size = new Size(458, 74)
+            };
+
+            ctrl.ChkDisablePresenceExt = new CheckBox
+            {
+                Text = "Disable presence auto-lock when an external monitor is connected",
+                Location = new Point(14, 22),
+                Size = new Size(432, 22)
+            };
+
+            ctrl.ChkDisableLidExt = new CheckBox
+            {
+                Text = "Disable lid-close lock when an external monitor is connected",
+                Location = new Point(14, 46),
+                Size = new Size(432, 22)
+            };
+
+            grpBehavior.Controls.Add(ctrl.ChkDisablePresenceExt);
+            grpBehavior.Controls.Add(ctrl.ChkDisableLidExt);
+
+            page.Controls.Add(grpTimings);
+            page.Controls.Add(grpBehavior);
+
+            // 3. Wi-Fi Networks (for Home and Work tabs)
+            if (kind != ProfileKind.Default)
+            {
+                var grpWifi = new GroupBox
+                {
+                    Text = "Wi-Fi Networks (SSIDs) for '" + title + "'",
+                    Location = new Point(10, 168),
+                    Size = new Size(458, 146)
+                };
+
+                ctrl.LstSsids = new ListBox
+                {
+                    Location = new Point(14, 22),
+                    Size = new Size(430, 56)
+                };
+
+                ctrl.CmbSsidInput = new ComboBox
+                {
+                    Location = new Point(14, 86),
+                    Size = new Size(274, 24),
+                    DropDownStyle = ComboBoxStyle.DropDown
+                };
+
+                var btnAddSsid = new Button
+                {
+                    Text = "Add",
+                    Location = new Point(294, 85),
+                    Size = new Size(64, 25)
+                };
+                btnAddSsid.Click += (s, e) => AddSsid(ctrl, ctrl.CmbSsidInput.Text);
+
+                var btnAddCurrent = new Button
+                {
+                    Text = "Add Current",
+                    Location = new Point(364, 85),
+                    Size = new Size(80, 25)
+                };
+                btnAddCurrent.Click += (s, e) => AddCurrentSsid(ctrl);
+
+                var btnRemoveSsid = new Button
+                {
+                    Text = "Remove Selected",
+                    Location = new Point(14, 114),
+                    Size = new Size(130, 24)
+                };
+                btnRemoveSsid.Click += (s, e) => RemoveSelectedSsid(ctrl);
+
+                grpWifi.Controls.AddRange(new Control[]
+                {
+                    ctrl.LstSsids, ctrl.CmbSsidInput, btnAddSsid, btnAddCurrent, btnRemoveSsid
+                });
+                page.Controls.Add(grpWifi);
+            }
+            else
+            {
+                var lblFallback = new Label
+                {
+                    Text = "Used automatically whenever you are not connected to one of the Wi-Fi networks listed in 'At Home'.",
+                    Location = new Point(14, 180),
+                    Size = new Size(446, 44),
+                    ForeColor = SystemColors.GrayText
+                };
+                page.Controls.Add(lblFallback);
+            }
+
+            _tabs.TabPages.Add(page);
+            return ctrl;
         }
 
         private void LoadState()
         {
-            _numAcLock.Value = Clamp(_numAcLock, ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "LockScreenTimeout", 27));
-            _numDcLock.Value = Clamp(_numDcLock, ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "LockScreenTimeout", 27));
-            _numAcDim.Value = Clamp(_numAcDim, ReadDword(SoftwareBase + @"\SystemSettings\PluggedIn", "DimDuration", 5));
-            _numDcDim.Value = Clamp(_numDcDim, ReadDword(SoftwareBase + @"\SystemSettings\OnBattery", "DimDuration", 5));
+            _currentSsid = WifiHelper.GetConnectedSsid();
+            _chkUseThinkPadEngine.Checked = EllipticVlsHelper.UseDefaultThinkPadEngine();
 
-            int allowAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "AllowLeaveWhenSystemTimerDisabled", 0);
-            int allowDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "AllowLeaveWhenSystemTimerDisabled", 0);
-            _chkAllowSleepNever.Checked = (allowAc == 1 && allowDc == 1);
+            foreach (ProfileTabControls ctrl in _profileControls)
+            {
+                ProfileSettings s = ProfileStore.Load(ctrl.Kind);
+                ctrl.NumLockDelay.Value = Clamp(ctrl.NumLockDelay, s.LockDelaySeconds);
+                ctrl.NumDimLead.Value = Clamp(ctrl.NumDimLead, s.DimLeadSeconds);
+                ctrl.ChkDisablePresenceExt.Checked = s.DisablePresenceOnExternalMonitor;
+                ctrl.ChkDisableLidExt.Checked = s.DisableLidLockOnExternalMonitor;
 
-            int extAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "EnableWithExternalMonitor", 1);
-            int extDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "EnableWithExternalMonitor", 1);
-            _chkDisableOnExtMonitor.Checked = (extAc == 0 && extDc == 0);
+                if (ctrl.LstSsids != null)
+                {
+                    ctrl.LstSsids.Items.Clear();
+                    foreach (string ssid in s.Ssids)
+                    {
+                        ctrl.LstSsids.Items.Add(ssid);
+                    }
+                    ctrl.CmbSsidInput.Items.Clear();
+                    if (!string.IsNullOrEmpty(_currentSsid))
+                    {
+                        ctrl.CmbSsidInput.Items.Add(_currentSsid);
+                        ctrl.CmbSsidInput.Text = _currentSsid;
+                    }
+                }
+            }
 
-            _chkDisableLidLockOnExtMonitor.Checked = (ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0);
+            UpdateWifiBanner();
 
-            RefreshOverridesAndActive();
+            // Open the tab matching the currently active profile.
+            ProfileKind active = ProfileStore.ResolveProfile(_currentSsid);
+            for (int i = 0; i < _profileControls.Length; i++)
+            {
+                if (_profileControls[i].Kind == active)
+                {
+                    _tabs.SelectedIndex = i;
+                    break;
+                }
+            }
+
+            UpdateTimingControlsEnabled();
             RefreshDisableAppsAndRunning();
         }
 
-        private void SaveAllAndRestart()
+        private void UpdateTimingControlsEnabled()
+        {
+            bool customEnabled = !_chkUseThinkPadEngine.Checked;
+            foreach (ProfileTabControls ctrl in _profileControls)
+            {
+                if (ctrl != null && ctrl.GrpTimings != null)
+                {
+                    ctrl.GrpTimings.Enabled = customEnabled;
+                }
+            }
+        }
+
+        private void UpdateWifiBanner()
+        {
+            var homeSsids = CollectSsids(_profileControls[0]);
+            ProfileKind matched = ProfileKind.Default;
+            if (!string.IsNullOrEmpty(_currentSsid) &&
+                homeSsids.Exists(x => string.Equals(x, _currentSsid, StringComparison.OrdinalIgnoreCase)))
+            {
+                matched = ProfileKind.Home;
+            }
+
+            string ssidDisplay = string.IsNullOrEmpty(_currentSsid) ? "(not connected to Wi-Fi)" : _currentSsid;
+            _lblWifiBanner.Text = "Wi-Fi: " + ssidDisplay + "  ->  Active profile: " + ProfileStore.DisplayName(matched);
+        }
+
+        private static List<string> CollectSsids(ProfileTabControls ctrl)
+        {
+            var list = new List<string>();
+            if (ctrl.LstSsids != null)
+            {
+                foreach (object item in ctrl.LstSsids.Items)
+                {
+                    list.Add(item.ToString());
+                }
+            }
+            return list;
+        }
+
+        private void AddCurrentSsid(ProfileTabControls ctrl)
+        {
+            string ssid = WifiHelper.GetConnectedSsid();
+            _currentSsid = ssid;
+            if (string.IsNullOrEmpty(ssid))
+            {
+                SetStatus("Not currently connected to a Wi-Fi network.");
+                return;
+            }
+            AddSsid(ctrl, ssid);
+        }
+
+        private void AddSsid(ProfileTabControls ctrl, string raw)
+        {
+            string ssid = raw == null ? string.Empty : raw.Trim();
+            if (ssid.Length == 0 || ctrl.LstSsids == null)
+            {
+                return;
+            }
+
+            foreach (object existing in ctrl.LstSsids.Items)
+            {
+                if (string.Equals(existing.ToString(), ssid, StringComparison.OrdinalIgnoreCase))
+                {
+                    SetStatus("'" + ssid + "' is already in this list.");
+                    return;
+                }
+            }
+
+            ctrl.LstSsids.Items.Add(ssid);
+            ctrl.CmbSsidInput.Text = string.Empty;
+            UpdateWifiBanner();
+            SetStatus("Added '" + ssid + "' to " + ProfileStore.DisplayName(ctrl.Kind) + " (click Save All to apply).");
+        }
+
+        private void RemoveSelectedSsid(ProfileTabControls ctrl)
+        {
+            if (ctrl.LstSsids == null || ctrl.LstSsids.SelectedItem == null)
+            {
+                return;
+            }
+            string removed = ctrl.LstSsids.SelectedItem.ToString();
+            ctrl.LstSsids.Items.Remove(ctrl.LstSsids.SelectedItem);
+            UpdateWifiBanner();
+            SetStatus("Removed '" + removed + "' from " + ProfileStore.DisplayName(ctrl.Kind) + " (click Save All to apply).");
+        }
+
+        private void SaveAll()
         {
             try
             {
-                int acLock = (int)_numAcLock.Value;
-                int dcLock = (int)_numDcLock.Value;
-                int acDim = (int)_numAcDim.Value;
-                int dcDim = (int)_numDcDim.Value;
-                int allowSleepNever = _chkAllowSleepNever.Checked ? 1 : 0;
-                int allowExtMonitor = _chkDisableOnExtMonitor.Checked ? 0 : 1;
-                int disableLidLockExt = _chkDisableLidLockOnExtMonitor.Checked ? 1 : 0;
+                bool useThinkPadEngine = _chkUseThinkPadEngine.Checked;
+                EllipticVlsHelper.SetUseDefaultThinkPadEngine(useThinkPadEngine);
 
-                WriteDwordBoth(@"UserSettings\PluggedIn", "LockScreenTimeout", acLock);
-                WriteDwordBoth(@"UserSettings\OnBattery", "LockScreenTimeout", dcLock);
-                WriteDwordBoth(@"SystemSettings\PluggedIn", "DimDuration", acDim);
-                WriteDwordBoth(@"SystemSettings\OnBattery", "DimDuration", dcDim);
-
-                WriteDwordBoth(@"UserSettings\PluggedIn", "AllowLeaveWhenSystemTimerDisabled", allowSleepNever);
-                WriteDwordBoth(@"UserSettings\OnBattery", "AllowLeaveWhenSystemTimerDisabled", allowSleepNever);
-
-                WriteDwordBoth(@"UserSettings\PluggedIn", "EnableWithExternalMonitor", allowExtMonitor);
-                WriteDwordBoth(@"UserSettings\OnBattery", "EnableWithExternalMonitor", allowExtMonitor);
-
-                WriteDword(PrescienceKey, "DisableLidLockWithExternalMonitor", disableLidLockExt);
+                foreach (ProfileTabControls ctrl in _profileControls)
+                {
+                    var settings = new ProfileSettings
+                    {
+                        LockDelaySeconds = (int)ctrl.NumLockDelay.Value,
+                        DimLeadSeconds = (int)ctrl.NumDimLead.Value,
+                        DisablePresenceOnExternalMonitor = ctrl.ChkDisablePresenceExt.Checked,
+                        DisableLidLockOnExternalMonitor = ctrl.ChkDisableLidExt.Checked,
+                        Ssids = CollectSsids(ctrl)
+                    };
+                    ProfileStore.Save(ctrl.Kind, settings);
+                }
 
                 var apps = new List<string>();
                 foreach (object item in _lstDisableApps.Items)
@@ -334,79 +469,51 @@ namespace Prescience.Config
                 }
                 SaveDisableApps(apps);
 
-                RestartVlsService();
-                SetStatus("Saved all settings and restarted Virtual Lock Sensor.");
+                UpdateWifiBanner();
+                if (EllipticVlsHelper.NeedsVlsSync(useThinkPadEngine))
+                {
+                    _btnSaveAll.Enabled = false;
+                    SetStatus(useThinkPadEngine
+                        ? "Saved profiles; re-enabling default ThinkPad presence engine..."
+                        : "Saved profiles; disabling default ThinkPad presence engine...");
+                    ThreadPool.QueueUserWorkItem(delegate
+                    {
+                        string statusMsg = useThinkPadEngine
+                            ? "Saved all profiles and re-enabled default ThinkPad presence engine."
+                            : "Saved all profiles and disabled default ThinkPad presence engine.";
+                        try
+                        {
+                            EllipticVlsHelper.SyncVlsEngineState(useThinkPadEngine);
+                        }
+                        catch (Exception ex)
+                        {
+                            statusMsg = "Saved profiles (warning: could not update EllipticVLS: " + ex.Message + ").";
+                        }
+                        try
+                        {
+                            if (!IsDisposed && IsHandleCreated)
+                            {
+                                BeginInvoke((MethodInvoker)delegate
+                                {
+                                    _btnSaveAll.Enabled = true;
+                                    SetStatus(statusMsg);
+                                });
+                            }
+                        }
+                        catch
+                        {
+                            // Form closed while service restart finished.
+                        }
+                    });
+                }
+                else
+                {
+                    SetStatus("Saved all profiles.");
+                }
             }
             catch (Exception ex)
             {
                 ShowError("Failed to save settings", ex);
-            }
-        }
-
-        private void RefreshOverridesAndActive()
-        {
-            _lstOverrides.Items.Clear();
-            foreach (string entry in GetProcessOverrides())
-            {
-                _lstOverrides.Items.Add(entry);
-            }
-
-            string currentText = _cmbProcessInput.Text;
-            _cmbProcessInput.Items.Clear();
-            foreach (string proc in GetActiveDisplayRequestProcesses())
-            {
-                _cmbProcessInput.Items.Add(proc);
-            }
-            if (!string.IsNullOrEmpty(currentText))
-            {
-                _cmbProcessInput.Text = currentText;
-            }
-            else if (_cmbProcessInput.Items.Count > 0)
-            {
-                _cmbProcessInput.SelectedIndex = 0;
-            }
-        }
-
-        private void AddOverride()
-        {
-            string proc = _cmbProcessInput.Text.Trim().Trim('"');
-            if (string.IsNullOrEmpty(proc))
-            {
-                return;
-            }
-            proc = Path.GetFileName(proc);
-
-            try
-            {
-                RunPowerCfg("/requestsoverride PROCESS \"" + proc + "\" DISPLAY");
-                _cmbProcessInput.Text = string.Empty;
-                RefreshOverridesAndActive();
-                SetStatus("Added DISPLAY override for " + proc + ".");
-            }
-            catch (Exception ex)
-            {
-                ShowError("Failed to add override", ex);
-            }
-        }
-
-        private void RemoveSelectedOverride()
-        {
-            if (_lstOverrides.SelectedItem == null)
-            {
-                return;
-            }
-            string line = _lstOverrides.SelectedItem.ToString();
-            string proc = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0];
-
-            try
-            {
-                RunPowerCfg("/requestsoverride PROCESS \"" + proc + "\"");
-                RefreshOverridesAndActive();
-                SetStatus("Removed override for " + proc + ".");
-            }
-            catch (Exception ex)
-            {
-                ShowError("Failed to remove override", ex);
             }
         }
 
@@ -587,131 +694,6 @@ namespace Prescience.Config
             var sorted = new List<string>(names);
             sorted.Sort(StringComparer.OrdinalIgnoreCase);
             return sorted;
-        }
-
-        private static List<string> GetProcessOverrides()
-        {
-            var result = new List<string>();
-            string output = RunPowerCfg("/requestsoverride");
-            bool inProcess = false;
-
-            foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string line = raw.Trim();
-                if (line.StartsWith("[", StringComparison.Ordinal))
-                {
-                    inProcess = string.Equals(line, "[PROCESS]", StringComparison.OrdinalIgnoreCase);
-                    continue;
-                }
-                if (inProcess && !string.IsNullOrEmpty(line))
-                {
-                    result.Add(line);
-                }
-            }
-            return result;
-        }
-
-        private static List<string> GetActiveDisplayRequestProcesses()
-        {
-            var result = new List<string>();
-            string output = RunPowerCfg("/requests");
-            bool inDisplay = false;
-
-            foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string line = raw.Trim();
-                if (line.EndsWith(":", StringComparison.Ordinal) && !line.StartsWith("[", StringComparison.Ordinal))
-                {
-                    inDisplay = line.StartsWith("DISPLAY", StringComparison.OrdinalIgnoreCase);
-                    continue;
-                }
-                if (inDisplay && line.StartsWith("[PROCESS]", StringComparison.OrdinalIgnoreCase))
-                {
-                    string path = line.Substring("[PROCESS]".Length).Trim();
-                    string exe = Path.GetFileName(path);
-                    if (!string.IsNullOrEmpty(exe) && !result.Contains(exe))
-                    {
-                        result.Add(exe);
-                    }
-                }
-            }
-            return result;
-        }
-
-        private static string RunPowerCfg(string arguments)
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powercfg.exe",
-                Arguments = arguments,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (var proc = Process.Start(psi))
-            {
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(5000);
-                if (proc.ExitCode != 0)
-                {
-                    throw new InvalidOperationException("powercfg " + arguments + " failed: " + (string.IsNullOrWhiteSpace(stderr) ? stdout : stderr));
-                }
-                return stdout;
-            }
-        }
-
-        private static void RestartVlsService()
-        {
-            using (var sc = new ServiceController(ServiceName))
-            {
-                if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
-                {
-                    sc.Stop();
-                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
-                }
-                sc.Start();
-                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
-            }
-        }
-
-        private static int ReadDword(string subKey, string name, int fallback)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var key = hklm.OpenSubKey(subKey, false))
-            {
-                if (key == null) return fallback;
-                object val = key.GetValue(name);
-                return val is int ? (int)val : fallback;
-            }
-        }
-
-        private static void WriteDword(string subKey, string name, int value)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var key = hklm.CreateSubKey(subKey))
-            {
-                key.SetValue(name, value, RegistryValueKind.DWord);
-            }
-        }
-
-        private static void WriteDwordBoth(string relativeSubKey, string name, int value)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            {
-                using (var key = hklm.CreateSubKey(SoftwareBase + "\\" + relativeSubKey))
-                {
-                    key.SetValue(name, value, RegistryValueKind.DWord);
-                }
-                using (var svcKey = hklm.OpenSubKey(ServiceBase + "\\" + relativeSubKey, true))
-                {
-                    if (svcKey != null)
-                    {
-                        svcKey.SetValue(name, value, RegistryValueKind.DWord);
-                    }
-                }
-            }
         }
 
         private static decimal Clamp(NumericUpDown nud, int value)

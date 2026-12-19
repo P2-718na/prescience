@@ -43,6 +43,8 @@ namespace Prescience
         private static int Main(string[] args)
         {
             bool runConfig = false;
+            bool syncVls = false;
+            bool previewAnim = false;
             bool dryRun = false;
             bool skipPowerConfig = false;
             string logPath = null;
@@ -53,6 +55,14 @@ namespace Prescience
                 if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
                     runConfig = true;
+                }
+                else if (string.Equals(arg, "--sync-vls", StringComparison.OrdinalIgnoreCase))
+                {
+                    syncVls = true;
+                }
+                else if (string.Equals(arg, "--preview-lock-animation", StringComparison.OrdinalIgnoreCase))
+                {
+                    previewAnim = true;
                 }
                 else if (string.Equals(arg, "--dry-run", StringComparison.OrdinalIgnoreCase))
                 {
@@ -66,6 +76,31 @@ namespace Prescience
                 {
                     logPath = args[++i];
                 }
+            }
+
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => LogCrash("UI ThreadException", e.Exception, runConfig);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash("UnhandledException", e.ExceptionObject as Exception, runConfig);
+
+            if (syncVls)
+            {
+                if (IsAdministrator())
+                {
+                    EllipticVlsHelper.SyncVlsEngineState(EllipticVlsHelper.UseDefaultThinkPadEngine());
+                }
+                return 0;
+            }
+
+            if (previewAnim)
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var ctx = new ApplicationContext())
+                using (var anim = new LockAnimationOverlay(ctx.ExitThread))
+                {
+                    Application.Run(ctx);
+                }
+                return 0;
             }
 
             if (runConfig)
@@ -116,6 +151,11 @@ namespace Prescience
                 if (!skipPowerConfig)
                 {
                     ConfigurePowerPlan(logPath);
+                }
+
+                if (!dryRun)
+                {
+                    EnsureVlsSyncedForSelectedEngine(logPath);
                 }
 
                 Application.EnableVisualStyles();
@@ -212,6 +252,89 @@ namespace Prescience
             }
         }
 
+        private static void LogCrash(string kind, Exception ex, bool showDialog)
+        {
+            string details = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " [" + kind + "] "
+                + (ex != null ? ex.ToString() : "(unknown exception)");
+            try
+            {
+                PrescienceMonitor.WriteLog(@"C:\ProgramData\Prescience\crash.log", details);
+            }
+            catch
+            {
+                // Ignore logging errors during crash handling.
+            }
+            if (showDialog && ex != null)
+            {
+                try
+                {
+                    MessageBox.Show(ex.Message + "\r\n\r\nDetails written to C:\\ProgramData\\Prescience\\crash.log",
+                        "Prescience Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+                catch
+                {
+                    // Ignore UI errors during crash handling.
+                }
+            }
+        }
+
+        private static void EnsureVlsSyncedForSelectedEngine(string logPath)
+        {
+            bool useDefault = EllipticVlsHelper.UseDefaultThinkPadEngine();
+            if (!EllipticVlsHelper.NeedsVlsSync(useDefault))
+            {
+                return;
+            }
+
+            if (IsAdministrator())
+            {
+                try
+                {
+                    if (EllipticVlsHelper.SyncVlsEngineState(useDefault))
+                    {
+                        PrescienceMonitor.WriteLog(logPath, useDefault
+                            ? "Re-enabled default ThinkPad presence engine (EllipticVLS)."
+                            : "Disabled default ThinkPad presence engine (EllipticVLS).");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    PrescienceMonitor.WriteLog(logPath, "Failed to sync EllipticVLS state: " + ex.Message);
+                }
+                return;
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = "--sync-vls",
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        proc.WaitForExit(35000);
+                    }
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                if (ex.NativeErrorCode != 1223) // ERROR_CANCELLED
+                {
+                    PrescienceMonitor.WriteLog(logPath, "Failed to elevate for EllipticVLS sync: " + ex.Message);
+                }
+            }
+            catch (Exception ex)
+            {
+                PrescienceMonitor.WriteLog(logPath, "Failed to elevate for EllipticVLS sync: " + ex.Message);
+            }
+        }
+
         private static bool IsAdministrator()
         {
             using (WindowsIdentity id = WindowsIdentity.GetCurrent())
@@ -269,6 +392,7 @@ namespace Prescience
         private readonly ToolStripMenuItem _pausePresenceMenuItem;
         private readonly ToolStripMenuItem _pauseLidMenuItem;
         private readonly ToolStripMenuItem _statusMenuItem;
+        private readonly ToolStripMenuItem _presenceMenuItem;
         private IntPtr _iconHandle;
         private Icon _trayIcon;
         private bool? _lastIconPresencePaused;
@@ -296,6 +420,9 @@ namespace Prescience
             _statusMenuItem = new ToolStripMenuItem("Status: Active");
             _statusMenuItem.Enabled = false;
 
+            _presenceMenuItem = new ToolStripMenuItem(_monitor.PresenceStatus);
+            _presenceMenuItem.Enabled = false;
+
             var exitItem = new ToolStripMenuItem("Exit");
             exitItem.Click += (s, e) => ExitThread();
 
@@ -304,6 +431,7 @@ namespace Prescience
             _menu.Items.Add(_pauseLidMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_statusMenuItem);
+            _menu.Items.Add(_presenceMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
 
@@ -315,6 +443,7 @@ namespace Prescience
             _notifyIcon.MouseClick += OnTrayMouseClick;
 
             _monitor.StatusChanged += OnMonitorStatusChanged;
+            _monitor.PresenceChanged += OnMonitorPresenceChanged;
             UpdateStatus(_monitor.IsAutoLockPaused, _monitor.PauseReason);
             _notifyIcon.Visible = true;
         }
@@ -360,6 +489,11 @@ namespace Prescience
             UpdateStatus(paused, reason);
         }
 
+        private void OnMonitorPresenceChanged(string status)
+        {
+            _presenceMenuItem.Text = status;
+        }
+
         private void UpdateStatus(bool paused, string reason)
         {
             bool lidPaused = _monitor.IsLidLockPaused;
@@ -382,11 +516,11 @@ namespace Prescience
                 statusText = "Active";
             }
 
-            _statusMenuItem.Text = "Status: " + statusText;
+            _statusMenuItem.Text = "Status: " + statusText + " [" + _monitor.ActiveProfileName + "]";
             _pausePresenceMenuItem.Checked = _monitor.ManualPause;
             _pauseLidMenuItem.Checked = _monitor.ManualLidPause;
 
-            string tooltip = "Prescience - " + statusText;
+            string tooltip = "Prescience [" + _monitor.ActiveProfileName + "] - " + statusText;
             if (tooltip.Length >= 64)
             {
                 tooltip = tooltip.Substring(0, 60) + "...";
@@ -431,6 +565,7 @@ namespace Prescience
             {
                 _disposed = true;
                 _monitor.StatusChanged -= OnMonitorStatusChanged;
+                _monitor.PresenceChanged -= OnMonitorPresenceChanged;
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
                 _menu.Dispose();
