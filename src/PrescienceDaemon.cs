@@ -165,9 +165,16 @@ namespace Prescience.Daemon
         private bool _manualLidPause;
         private bool _lastLidLockPaused;
         private string _pauseReason;
+        private readonly PresenceLockEngine _presenceEngine;
         private static readonly object LogSync = new object();
 
         public event Action<bool, string> StatusChanged;
+        public event Action<string> PresenceChanged;
+
+        public string PresenceStatus
+        {
+            get { return _presenceEngine != null ? _presenceEngine.Status : "Presence: waiting for sensor"; }
+        }
 
         public bool ManualPause
         {
@@ -212,6 +219,11 @@ namespace Prescience.Daemon
         }
 
         public PrescienceMonitor(bool dryRun, string logPath)
+            : this(dryRun, logPath, null)
+        {
+        }
+
+        public PrescienceMonitor(bool dryRun, string logPath, PresenceOptions presenceOptions)
         {
             _dryRun = dryRun;
             _logPath = string.IsNullOrWhiteSpace(logPath) ? null : logPath;
@@ -248,6 +260,20 @@ namespace Prescience.Daemon
 
             SyncBlocklistTimer();
             EvaluateAutoLockSuppression();
+
+            _presenceEngine = new PresenceLockEngine(
+                dryRun,
+                Log,
+                () => _holdingDisplayRequired ? (_pauseReason ?? "paused") : null,
+                presenceOptions);
+            _presenceEngine.PresenceChanged += s =>
+            {
+                Action<string> handler = PresenceChanged;
+                if (handler != null)
+                {
+                    handler(s);
+                }
+            };
         }
 
         private void OnConfigChangedSignal(object state, bool timedOut)
@@ -399,6 +425,12 @@ namespace Prescience.Daemon
 
         private static bool IsDisableOnExternalMonitorEnabled()
         {
+            int val = ReadRegistryDword(PrescienceKey, "DisablePresenceOnExternalMonitor", -1);
+            if (val != -1)
+            {
+                return val != 0;
+            }
+            // Fall back to the legacy EllipticVLS setting until saved from the updated config UI.
             return ReadRegistryDword(VlsPluggedInKey, "EnableWithExternalMonitor", 1) == 0;
         }
 
@@ -568,6 +600,10 @@ namespace Prescience.Daemon
                 LoadBlocklistIfChanged();
                 SyncBlocklistTimer();
                 EvaluateAutoLockSuppression();
+                if (_presenceEngine != null)
+                {
+                    _presenceEngine.ReloadSettings();
+                }
             }
 
             base.WndProc(ref m);
@@ -655,6 +691,10 @@ namespace Prescience.Daemon
 
         public void Dispose()
         {
+            if (_presenceEngine != null)
+            {
+                _presenceEngine.Dispose();
+            }
             if (_configChangedWait != null)
             {
                 _configChangedWait.Unregister(null);

@@ -46,13 +46,25 @@ namespace Prescience
             bool dryRun = false;
             bool skipPowerConfig = false;
             string logPath = null;
+            var presenceOptions = new PresenceOptions();
 
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
+                int number;
                 if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
                     runConfig = true;
+                }
+                else if (string.Equals(arg, "--presence-lock-delay", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out number))
+                {
+                    presenceOptions.LockDelaySeconds = number;
+                    i++;
+                }
+                else if (string.Equals(arg, "--presence-dim-lead", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out number))
+                {
+                    presenceOptions.DimLeadSeconds = number;
+                    i++;
                 }
                 else if (string.Equals(arg, "--dry-run", StringComparison.OrdinalIgnoreCase))
                 {
@@ -73,7 +85,7 @@ namespace Prescience
                 return RunConfigMode();
             }
 
-            return RunDaemonMode(dryRun, skipPowerConfig, logPath);
+            return RunDaemonMode(dryRun, skipPowerConfig, logPath, presenceOptions);
         }
 
         private static int RunConfigMode()
@@ -101,7 +113,7 @@ namespace Prescience
             return 0;
         }
 
-        private static int RunDaemonMode(bool dryRun, bool skipPowerConfig, string logPath)
+        private static int RunDaemonMode(bool dryRun, bool skipPowerConfig, string logPath, PresenceOptions presenceOptions)
         {
             bool createdNew;
             using (var mutex = new Mutex(false, DaemonMutexName, out createdNew))
@@ -121,7 +133,7 @@ namespace Prescience
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                using (var monitor = new PrescienceMonitor(dryRun, logPath))
+                using (var monitor = new PrescienceMonitor(dryRun, logPath, presenceOptions))
                 using (var trayContext = new PrescienceTrayContext(monitor))
                 {
                     monitor.Log("Monitoring lid switch and presence overrides" + (dryRun ? " (dry-run)" : "") + ".");
@@ -269,6 +281,7 @@ namespace Prescience
         private readonly ToolStripMenuItem _pausePresenceMenuItem;
         private readonly ToolStripMenuItem _pauseLidMenuItem;
         private readonly ToolStripMenuItem _statusMenuItem;
+        private readonly ToolStripMenuItem _presenceMenuItem;
         private IntPtr _iconHandle;
         private Icon _trayIcon;
         private bool? _lastIconPresencePaused;
@@ -296,6 +309,9 @@ namespace Prescience
             _statusMenuItem = new ToolStripMenuItem("Status: Active");
             _statusMenuItem.Enabled = false;
 
+            _presenceMenuItem = new ToolStripMenuItem(_monitor.PresenceStatus);
+            _presenceMenuItem.Enabled = false;
+
             var exitItem = new ToolStripMenuItem("Exit");
             exitItem.Click += (s, e) => ExitThread();
 
@@ -304,6 +320,7 @@ namespace Prescience
             _menu.Items.Add(_pauseLidMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_statusMenuItem);
+            _menu.Items.Add(_presenceMenuItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(exitItem);
 
@@ -315,6 +332,7 @@ namespace Prescience
             _notifyIcon.MouseClick += OnTrayMouseClick;
 
             _monitor.StatusChanged += OnMonitorStatusChanged;
+            _monitor.PresenceChanged += OnMonitorPresenceChanged;
             UpdateStatus(_monitor.IsAutoLockPaused, _monitor.PauseReason);
             _notifyIcon.Visible = true;
         }
@@ -358,6 +376,11 @@ namespace Prescience
         private void OnMonitorStatusChanged(bool paused, string reason)
         {
             UpdateStatus(paused, reason);
+        }
+
+        private void OnMonitorPresenceChanged(string status)
+        {
+            _presenceMenuItem.Text = status;
         }
 
         private void UpdateStatus(bool paused, string reason)
@@ -431,6 +454,7 @@ namespace Prescience
             {
                 _disposed = true;
                 _monitor.StatusChanged -= OnMonitorStatusChanged;
+                _monitor.PresenceChanged -= OnMonitorPresenceChanged;
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
                 _menu.Dispose();

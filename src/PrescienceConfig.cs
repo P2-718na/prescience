@@ -25,17 +25,12 @@ namespace Prescience.Config
         private IntPtr _iconHandle;
         private Icon _formIcon;
 
-        private NumericUpDown _numAcLock;
-        private NumericUpDown _numAcDim;
-        private NumericUpDown _numDcLock;
-        private NumericUpDown _numDcDim;
-
-        private CheckBox _chkAllowSleepNever;
+        private NumericUpDown _numLockDelay;
+        private NumericUpDown _numDimLead;
+        private CheckBox _chkWakeOnApproach;
         private CheckBox _chkDisableOnExtMonitor;
         private CheckBox _chkDisableLidLockOnExtMonitor;
 
-        private ListBox _lstOverrides;
-        private ComboBox _cmbProcessInput;
         private ListBox _lstDisableApps;
         private ComboBox _cmbDisableAppInput;
         private Label _lblStatus;
@@ -48,7 +43,7 @@ namespace Prescience.Config
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(490, 676);
+            ClientSize = new Size(490, 444);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildUi();
@@ -75,43 +70,35 @@ namespace Prescience.Config
 
         private void BuildUi()
         {
-            // 1. Presence Sensing — Lock Timings
+            // 1. Presence Sensing — Lock & Dim Timings
             var grpTimings = new GroupBox
             {
-                Text = "Presence Sensing — Lock Timings (seconds)",
+                Text = "Presence Sensing — Lock && Dim Timings (seconds)",
                 Location = new Point(12, 10),
-                Size = new Size(466, 88)
+                Size = new Size(466, 58)
             };
 
-            var lblAc = new Label { Text = "Plugged In (AC):", Location = new Point(14, 24), AutoSize = true };
-            var lblAcLock = new Label { Text = "Away timeout:", Location = new Point(134, 24), AutoSize = true };
-            _numAcLock = new NumericUpDown { Location = new Point(226, 21), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblAcDim = new Label { Text = "Dim duration:", Location = new Point(302, 24), AutoSize = true };
-            _numAcDim = new NumericUpDown { Location = new Point(388, 21), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
-
-            var lblDc = new Label { Text = "On Battery (DC):", Location = new Point(14, 54), AutoSize = true };
-            var lblDcLock = new Label { Text = "Away timeout:", Location = new Point(134, 54), AutoSize = true };
-            _numDcLock = new NumericUpDown { Location = new Point(226, 51), Width = 60, Minimum = 1, Maximum = 3600, Value = 27 };
-            var lblDcDim = new Label { Text = "Dim duration:", Location = new Point(302, 54), AutoSize = true };
-            _numDcDim = new NumericUpDown { Location = new Point(388, 51), Width = 60, Minimum = 1, Maximum = 300, Value = 5 };
+            var lblLockDelay = new Label { Text = "Lock after leaving (0 = instantly):", Location = new Point(14, 25), AutoSize = true };
+            _numLockDelay = new NumericUpDown { Location = new Point(214, 22), Width = 60, Minimum = 0, Maximum = 3600, Value = 0 };
+            var lblDimLead = new Label { Text = "Dim before lock (0 = off):", Location = new Point(290, 25), AutoSize = true };
+            _numDimLead = new NumericUpDown { Location = new Point(408, 22), Width = 44, Minimum = 0, Maximum = 600, Value = 0 };
 
             grpTimings.Controls.AddRange(new Control[]
             {
-                lblAc, lblAcLock, _numAcLock, lblAcDim, _numAcDim,
-                lblDc, lblDcLock, _numDcLock, lblDcDim, _numDcDim
+                lblLockDelay, _numLockDelay, lblDimLead, _numDimLead
             });
 
             // 2. Presence Sensing — Behavior
             var grpPresenceBehavior = new GroupBox
             {
                 Text = "Presence Sensing — Behavior",
-                Location = new Point(12, 104),
+                Location = new Point(12, 74),
                 Size = new Size(466, 76)
             };
 
-            _chkAllowSleepNever = new CheckBox
+            _chkWakeOnApproach = new CheckBox
             {
-                Text = "Allow presence lock when Sleep is set to 'Never'",
+                Text = "Wake display on approach (triggers Windows Hello)",
                 Location = new Point(14, 22),
                 Size = new Size(438, 22)
             };
@@ -123,14 +110,14 @@ namespace Prescience.Config
                 Size = new Size(438, 22)
             };
 
-            grpPresenceBehavior.Controls.Add(_chkAllowSleepNever);
+            grpPresenceBehavior.Controls.Add(_chkWakeOnApproach);
             grpPresenceBehavior.Controls.Add(_chkDisableOnExtMonitor);
 
             // 3. Lid Closing — Workstation Lock
             var grpLidBehavior = new GroupBox
             {
                 Text = "Lid Closing — Workstation Lock",
-                Location = new Point(12, 186),
+                Location = new Point(12, 156),
                 Size = new Size(466, 52)
             };
 
@@ -143,81 +130,23 @@ namespace Prescience.Config
 
             grpLidBehavior.Controls.Add(_chkDisableLidLockOnExtMonitor);
 
-            // 4. Presence Sensing — Powercfg Display Request Overrides
-            var grpOverrides = new GroupBox
-            {
-                Text = "Presence Sensing — Ignored DISPLAY Wake Requests (powercfg)",
-                Location = new Point(12, 244),
-                Size = new Size(466, 176)
-            };
-
-            _lstOverrides = new ListBox
-            {
-                Location = new Point(14, 22),
-                Size = new Size(438, 74)
-            };
-
-            _cmbProcessInput = new ComboBox
-            {
-                Location = new Point(14, 104),
-                Size = new Size(276, 24),
-                DropDownStyle = ComboBoxStyle.DropDown
-            };
-
-            var btnAddOverride = new Button
-            {
-                Text = "Add",
-                Location = new Point(298, 103),
-                Size = new Size(72, 25)
-            };
-            btnAddOverride.Click += (s, e) => AddOverride();
-
-            var btnBrowse = new Button
-            {
-                Text = "Browse...",
-                Location = new Point(376, 103),
-                Size = new Size(76, 25)
-            };
-            btnBrowse.Click += (s, e) => BrowseProcessInto(_cmbProcessInput);
-
-            var btnRemoveOverride = new Button
-            {
-                Text = "Remove Selected",
-                Location = new Point(14, 136),
-                Size = new Size(130, 26)
-            };
-            btnRemoveOverride.Click += (s, e) => RemoveSelectedOverride();
-
-            var btnRefresh = new Button
-            {
-                Text = "Refresh Active Apps",
-                Location = new Point(312, 136),
-                Size = new Size(140, 26)
-            };
-            btnRefresh.Click += (s, e) => RefreshOverridesAndActive();
-
-            grpOverrides.Controls.AddRange(new Control[]
-            {
-                _lstOverrides, _cmbProcessInput, btnAddOverride, btnBrowse, btnRemoveOverride, btnRefresh
-            });
-
-            // 5. Presence Sensing — Apps That Pause Auto-Lock While Running
+            // 4. Presence Sensing — Apps That Pause Auto-Lock While Running
             var grpDisableApps = new GroupBox
             {
                 Text = "Presence Sensing — Apps That Pause Auto-Lock While Running",
-                Location = new Point(12, 426),
-                Size = new Size(466, 176)
+                Location = new Point(12, 214),
+                Size = new Size(466, 170)
             };
 
             _lstDisableApps = new ListBox
             {
                 Location = new Point(14, 22),
-                Size = new Size(438, 74)
+                Size = new Size(438, 70)
             };
 
             _cmbDisableAppInput = new ComboBox
             {
-                Location = new Point(14, 104),
+                Location = new Point(14, 100),
                 Size = new Size(276, 24),
                 DropDownStyle = ComboBoxStyle.DropDown
             };
@@ -225,7 +154,7 @@ namespace Prescience.Config
             var btnAddDisableApp = new Button
             {
                 Text = "Add",
-                Location = new Point(298, 103),
+                Location = new Point(298, 99),
                 Size = new Size(72, 25)
             };
             btnAddDisableApp.Click += (s, e) => AddDisableApp();
@@ -233,7 +162,7 @@ namespace Prescience.Config
             var btnBrowseDisableApp = new Button
             {
                 Text = "Browse...",
-                Location = new Point(376, 103),
+                Location = new Point(376, 99),
                 Size = new Size(76, 25)
             };
             btnBrowseDisableApp.Click += (s, e) => BrowseProcessInto(_cmbDisableAppInput);
@@ -241,7 +170,7 @@ namespace Prescience.Config
             var btnRemoveDisableApp = new Button
             {
                 Text = "Remove Selected",
-                Location = new Point(14, 136),
+                Location = new Point(14, 132),
                 Size = new Size(130, 26)
             };
             btnRemoveDisableApp.Click += (s, e) => RemoveSelectedDisableApp();
@@ -249,7 +178,7 @@ namespace Prescience.Config
             var btnRefreshDisableApps = new Button
             {
                 Text = "Refresh Running Apps",
-                Location = new Point(312, 136),
+                Location = new Point(312, 132),
                 Size = new Size(140, 26)
             };
             btnRefreshDisableApps.Click += (s, e) => RefreshDisableAppsAndRunning();
@@ -261,71 +190,52 @@ namespace Prescience.Config
 
             var btnSaveAll = new Button
             {
-                Text = "Save All && Restart Sensor",
-                Location = new Point(12, 610),
-                Size = new Size(466, 32)
+                Text = "Save All",
+                Location = new Point(12, 390),
+                Size = new Size(466, 30)
             };
-            btnSaveAll.Click += (s, e) => SaveAllAndRestart();
+            btnSaveAll.Click += (s, e) => SaveAll();
 
             _lblStatus = new Label
             {
                 Text = "Ready.",
-                Location = new Point(14, 648),
-                Size = new Size(462, 20),
+                Location = new Point(14, 423),
+                Size = new Size(462, 18),
                 ForeColor = SystemColors.GrayText
             };
 
             Controls.AddRange(new Control[]
             {
-                grpTimings, grpPresenceBehavior, grpLidBehavior, grpOverrides, grpDisableApps, btnSaveAll, _lblStatus
+                grpTimings, grpPresenceBehavior, grpLidBehavior, grpDisableApps, btnSaveAll, _lblStatus
             });
         }
 
         private void LoadState()
         {
-            _numAcLock.Value = Clamp(_numAcLock, ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "LockScreenTimeout", 27));
-            _numDcLock.Value = Clamp(_numDcLock, ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "LockScreenTimeout", 27));
-            _numAcDim.Value = Clamp(_numAcDim, ReadDword(SoftwareBase + @"\SystemSettings\PluggedIn", "DimDuration", 5));
-            _numDcDim.Value = Clamp(_numDcDim, ReadDword(SoftwareBase + @"\SystemSettings\OnBattery", "DimDuration", 5));
+            _numLockDelay.Value = Clamp(_numLockDelay, ReadDword(PrescienceKey, "PresenceLockDelaySeconds", 0));
+            _numDimLead.Value = Clamp(_numDimLead, ReadDword(PrescienceKey, "PresenceDimLeadSeconds", 0));
+            _chkWakeOnApproach.Checked = ReadDword(PrescienceKey, "PresenceWakeOnApproach", 1) != 0;
 
-            int allowAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "AllowLeaveWhenSystemTimerDisabled", 0);
-            int allowDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "AllowLeaveWhenSystemTimerDisabled", 0);
-            _chkAllowSleepNever.Checked = (allowAc == 1 && allowDc == 1);
+            int disableExt = ReadDword(PrescienceKey, "DisablePresenceOnExternalMonitor", -1);
+            if (disableExt == -1)
+            {
+                disableExt = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "EnableWithExternalMonitor", 1) == 0 ? 1 : 0;
+            }
+            _chkDisableOnExtMonitor.Checked = disableExt != 0;
+            _chkDisableLidLockOnExtMonitor.Checked = ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0;
 
-            int extAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "EnableWithExternalMonitor", 1);
-            int extDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "EnableWithExternalMonitor", 1);
-            _chkDisableOnExtMonitor.Checked = (extAc == 0 && extDc == 0);
-
-            _chkDisableLidLockOnExtMonitor.Checked = (ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0);
-
-            RefreshOverridesAndActive();
             RefreshDisableAppsAndRunning();
         }
 
-        private void SaveAllAndRestart()
+        private void SaveAll()
         {
             try
             {
-                int acLock = (int)_numAcLock.Value;
-                int dcLock = (int)_numDcLock.Value;
-                int acDim = (int)_numAcDim.Value;
-                int dcDim = (int)_numDcDim.Value;
-                int allowSleepNever = _chkAllowSleepNever.Checked ? 1 : 0;
-                int allowExtMonitor = _chkDisableOnExtMonitor.Checked ? 0 : 1;
-                int disableLidLockExt = _chkDisableLidLockOnExtMonitor.Checked ? 1 : 0;
-
-                WriteDwordBoth(@"UserSettings\PluggedIn", "LockScreenTimeout", acLock);
-                WriteDwordBoth(@"UserSettings\OnBattery", "LockScreenTimeout", dcLock);
-                WriteDwordBoth(@"SystemSettings\PluggedIn", "DimDuration", acDim);
-                WriteDwordBoth(@"SystemSettings\OnBattery", "DimDuration", dcDim);
-
-                WriteDwordBoth(@"UserSettings\PluggedIn", "AllowLeaveWhenSystemTimerDisabled", allowSleepNever);
-                WriteDwordBoth(@"UserSettings\OnBattery", "AllowLeaveWhenSystemTimerDisabled", allowSleepNever);
-
-                WriteDwordBoth(@"UserSettings\PluggedIn", "EnableWithExternalMonitor", allowExtMonitor);
-                WriteDwordBoth(@"UserSettings\OnBattery", "EnableWithExternalMonitor", allowExtMonitor);
-
-                WriteDword(PrescienceKey, "DisableLidLockWithExternalMonitor", disableLidLockExt);
+                WriteDword(PrescienceKey, "PresenceLockDelaySeconds", (int)_numLockDelay.Value);
+                WriteDword(PrescienceKey, "PresenceDimLeadSeconds", (int)_numDimLead.Value);
+                WriteDword(PrescienceKey, "PresenceWakeOnApproach", _chkWakeOnApproach.Checked ? 1 : 0);
+                WriteDword(PrescienceKey, "DisablePresenceOnExternalMonitor", _chkDisableOnExtMonitor.Checked ? 1 : 0);
+                WriteDword(PrescienceKey, "DisableLidLockWithExternalMonitor", _chkDisableLidLockOnExtMonitor.Checked ? 1 : 0);
 
                 var apps = new List<string>();
                 foreach (object item in _lstDisableApps.Items)
@@ -334,8 +244,10 @@ namespace Prescience.Config
                 }
                 SaveDisableApps(apps);
 
-                RestartVlsService();
-                SetStatus("Saved all settings and restarted Virtual Lock Sensor.");
+                bool restartedVls = EnsureEllipticVlsDisabled();
+                SetStatus(restartedVls
+                    ? "Saved settings and disabled built-in Elliptic lock logic."
+                    : "Saved settings.");
             }
             catch (Exception ex)
             {
@@ -343,71 +255,22 @@ namespace Prescience.Config
             }
         }
 
-        private void RefreshOverridesAndActive()
+        // Turn off EllipticVLS's own lock logic so it doesn't fight Prescience. Track that Prescience
+        // disabled it via PrescienceDisabledVls and only restart the service when changing it.
+        private static bool EnsureEllipticVlsDisabled()
         {
-            _lstOverrides.Items.Clear();
-            foreach (string entry in GetProcessOverrides())
+            int enableAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "Enable", 0);
+            int enableDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "Enable", 0);
+            if (enableAc == 0 && enableDc == 0)
             {
-                _lstOverrides.Items.Add(entry);
+                return false;
             }
 
-            string currentText = _cmbProcessInput.Text;
-            _cmbProcessInput.Items.Clear();
-            foreach (string proc in GetActiveDisplayRequestProcesses())
-            {
-                _cmbProcessInput.Items.Add(proc);
-            }
-            if (!string.IsNullOrEmpty(currentText))
-            {
-                _cmbProcessInput.Text = currentText;
-            }
-            else if (_cmbProcessInput.Items.Count > 0)
-            {
-                _cmbProcessInput.SelectedIndex = 0;
-            }
-        }
-
-        private void AddOverride()
-        {
-            string proc = _cmbProcessInput.Text.Trim().Trim('"');
-            if (string.IsNullOrEmpty(proc))
-            {
-                return;
-            }
-            proc = Path.GetFileName(proc);
-
-            try
-            {
-                RunPowerCfg("/requestsoverride PROCESS \"" + proc + "\" DISPLAY");
-                _cmbProcessInput.Text = string.Empty;
-                RefreshOverridesAndActive();
-                SetStatus("Added DISPLAY override for " + proc + ".");
-            }
-            catch (Exception ex)
-            {
-                ShowError("Failed to add override", ex);
-            }
-        }
-
-        private void RemoveSelectedOverride()
-        {
-            if (_lstOverrides.SelectedItem == null)
-            {
-                return;
-            }
-            string line = _lstOverrides.SelectedItem.ToString();
-            string proc = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries)[0];
-
-            try
-            {
-                RunPowerCfg("/requestsoverride PROCESS \"" + proc + "\"");
-                RefreshOverridesAndActive();
-                SetStatus("Removed override for " + proc + ".");
-            }
-            catch (Exception ex)
-            {
-                ShowError("Failed to remove override", ex);
-            }
+            WriteDwordBoth(@"UserSettings\PluggedIn", "Enable", 0);
+            WriteDwordBoth(@"UserSettings\OnBattery", "Enable", 0);
+            WriteDword(PrescienceKey, "PrescienceDisabledVls", 1);
+            RestartVlsService();
+            return true;
         }
 
         private void BrowseProcessInto(ComboBox target)
@@ -589,90 +452,24 @@ namespace Prescience.Config
             return sorted;
         }
 
-        private static List<string> GetProcessOverrides()
-        {
-            var result = new List<string>();
-            string output = RunPowerCfg("/requestsoverride");
-            bool inProcess = false;
-
-            foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string line = raw.Trim();
-                if (line.StartsWith("[", StringComparison.Ordinal))
-                {
-                    inProcess = string.Equals(line, "[PROCESS]", StringComparison.OrdinalIgnoreCase);
-                    continue;
-                }
-                if (inProcess && !string.IsNullOrEmpty(line))
-                {
-                    result.Add(line);
-                }
-            }
-            return result;
-        }
-
-        private static List<string> GetActiveDisplayRequestProcesses()
-        {
-            var result = new List<string>();
-            string output = RunPowerCfg("/requests");
-            bool inDisplay = false;
-
-            foreach (string raw in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
-            {
-                string line = raw.Trim();
-                if (line.EndsWith(":", StringComparison.Ordinal) && !line.StartsWith("[", StringComparison.Ordinal))
-                {
-                    inDisplay = line.StartsWith("DISPLAY", StringComparison.OrdinalIgnoreCase);
-                    continue;
-                }
-                if (inDisplay && line.StartsWith("[PROCESS]", StringComparison.OrdinalIgnoreCase))
-                {
-                    string path = line.Substring("[PROCESS]".Length).Trim();
-                    string exe = Path.GetFileName(path);
-                    if (!string.IsNullOrEmpty(exe) && !result.Contains(exe))
-                    {
-                        result.Add(exe);
-                    }
-                }
-            }
-            return result;
-        }
-
-        private static string RunPowerCfg(string arguments)
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "powercfg.exe",
-                Arguments = arguments,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            using (var proc = Process.Start(psi))
-            {
-                string stdout = proc.StandardOutput.ReadToEnd();
-                string stderr = proc.StandardError.ReadToEnd();
-                proc.WaitForExit(5000);
-                if (proc.ExitCode != 0)
-                {
-                    throw new InvalidOperationException("powercfg " + arguments + " failed: " + (string.IsNullOrWhiteSpace(stderr) ? stdout : stderr));
-                }
-                return stdout;
-            }
-        }
-
         private static void RestartVlsService()
         {
-            using (var sc = new ServiceController(ServiceName))
+            try
             {
-                if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
+                using (var sc = new ServiceController(ServiceName))
                 {
-                    sc.Stop();
-                    sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+                    if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
+                    {
+                        sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+                    }
+                    sc.Start();
+                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
                 }
-                sc.Start();
-                sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+            }
+            catch
+            {
+                // Ignore if EllipticVLS is absent or cannot be restarted.
             }
         }
 
