@@ -24,20 +24,11 @@ namespace Prescience.Daemon
     {
         private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const double InputGraceSeconds = 2.0;       // input this recent contradicts a "left" report
-        private const double FallbackIdleSeconds = 10.0;    // sensor says away + this long without input -> start countdown anyway
+        private const double LeaveDebounceSeconds = 2.5;    // away report must persist this long before locking
+        private const double WakeGraceSeconds = 3.0;        // ignore transient Ready+False during sensor wake-up
+        private const double PostPresentCooldownSeconds = 3.0; // ignore sensor drops right after user returned
+        private const double FallbackIdleSeconds = 45.0;    // sensor stuck in away after user input -> wait this long before locking
         private const double DimOpacity = 0.8;
-        private const int DisplayOffDelayMs = 500;
-        private const double WakeCooldownSeconds = 5.0;
-        private const uint WM_SYSCOMMAND = 0x0112;
-        private const uint ES_DISPLAY_REQUIRED = 0x00000002;
-        private const uint DESKTOP_READOBJECTS = 0x0001;
-        private const uint INPUT_KEYBOARD = 1;
-        private const uint KEYEVENTF_KEYUP = 0x0002;
-        private const ushort VK_SPACE = 0x20;
-        private static readonly IntPtr HWND_BROADCAST = new IntPtr(0xFFFF);
-        private static readonly IntPtr SC_MONITORPOWER = new IntPtr(0xF170);
-        private static readonly IntPtr MONITOR_ON = new IntPtr(-1);
-        private static readonly IntPtr MONITOR_OFF = new IntPtr(2);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct LASTINPUTINFO
@@ -46,65 +37,11 @@ namespace Prescience.Daemon
             public uint dwTime;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct MOUSEINPUT
-        {
-            public int dx;
-            public int dy;
-            public uint mouseData;
-            public uint dwFlags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct KEYBDINPUT
-        {
-            public ushort wVk;
-            public ushort wScan;
-            public uint dwFlags;
-            public uint time;
-            public IntPtr dwExtraInfo;
-        }
-
-        [StructLayout(LayoutKind.Explicit)]
-        private struct INPUTUNION
-        {
-            [FieldOffset(0)]
-            public MOUSEINPUT mi;
-            [FieldOffset(0)]
-            public KEYBDINPUT ki;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct INPUT
-        {
-            public uint type;
-            public INPUTUNION u;
-        }
-
         [DllImport("user32.dll")]
         private static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
 
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool LockWorkStation();
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern uint SetThreadExecutionState(uint esFlags);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern IntPtr OpenInputDesktop(uint dwFlags, bool fInherit, uint dwDesiredAccess);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool CloseDesktop(IntPtr hDesktop);
-
-        [DllImport("user32.dll", SetLastError = true)]
-        private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
         private readonly bool _dryRun;
         private readonly Action<string> _log;
@@ -112,26 +49,29 @@ namespace Prescience.Daemon
         private readonly PresenceOptions _options;
         private readonly Control _ui;
         private readonly System.Windows.Forms.Timer _tick;
-        private readonly System.Windows.Forms.Timer _displayOffTimer;
 
         private SensorReader _reader;
         private DimOverlay _overlay;
+        private LockAnimationOverlay _lockAnim;
         private bool _disposed;
 
         private int _lockDelay;
         private int _dimLead;
-        private bool _wakeOnApproach;
         private bool _settingsLogged;
 
         private bool _sensorSeen;
         private bool _present = true;        // assume the user is here when the daemon starts
         private bool _pending;               // countdown to lock running
+        private bool _debouncingLeave;       // away report seen; waiting LeaveDebounceSeconds for confirmation
+        private bool _waking;                // Initializing(5) seen; waiting for Ready+True
         private bool _graceWait;             // sensor says away but the user is still active: waiting for idle
         private bool _lockedThisLeave;
         private bool _dimmed;
         private DateTime _pendingStart;
+        private DateTime _leaveDebounceStart;
+        private DateTime _wakingSince;
+        private DateTime _lastPresentAt = DateTime.MinValue;
         private DateTime _lockedAt;
-        private DateTime _lastWakeAttempt = DateTime.MinValue;
         private uint _inputTickAtStart;
         private string _status = "Presence: waiting for sensor";
 
@@ -156,14 +96,6 @@ namespace Prescience.Daemon
             _tick = new System.Windows.Forms.Timer();
             _tick.Interval = 250;
             _tick.Tick += delegate { Evaluate(); };
-
-            _displayOffTimer = new System.Windows.Forms.Timer();
-            _displayOffTimer.Interval = DisplayOffDelayMs;
-            _displayOffTimer.Tick += delegate
-            {
-                _displayOffTimer.Stop();
-                TurnOffDisplay();
-            };
 
             ReloadSettings();
         }
@@ -202,19 +134,16 @@ namespace Prescience.Daemon
         {
             int lockDelay = Clamp(_options.LockDelaySeconds.HasValue ? _options.LockDelaySeconds.Value : ReadRegistryDword("PresenceLockDelaySeconds", 0), 0, 3600);
             int dimLead = Clamp(_options.DimLeadSeconds.HasValue ? _options.DimLeadSeconds.Value : ReadRegistryDword("PresenceDimLeadSeconds", 0), 0, 600);
-            bool wakeOnApproach = ReadRegistryDword("PresenceWakeOnApproach", 1) != 0;
 
-            bool changed = !_settingsLogged || lockDelay != _lockDelay || dimLead != _dimLead || wakeOnApproach != _wakeOnApproach;
+            bool changed = !_settingsLogged || lockDelay != _lockDelay || dimLead != _dimLead;
             _lockDelay = lockDelay;
             _dimLead = dimLead;
-            _wakeOnApproach = wakeOnApproach;
             _settingsLogged = true;
 
             if (changed)
             {
                 _log("Presence engine active (lock " + (lockDelay == 0 ? "immediately" : "after " + lockDelay + "s") + " after leaving, dim "
                     + (dimLead == 0 ? "off" : dimLead + "s before lock")
-                    + ", wake " + (wakeOnApproach ? "on" : "off")
                     + (_dryRun ? ", dry-run" : "") + ").");
             }
 
@@ -308,40 +237,80 @@ namespace Prescience.Daemon
             }
             else if (r.State == 5)
             {
-                // Waking up: wait for the presence flag.
+                // Sensor is waking up: ignore the transient Ready+False that precedes Ready+True,
+                // and cancel any pending leave debounce triggered by the preceding No data drop.
+                _waking = true;
+                _wakingSince = DateTime.UtcNow;
+                if (_debouncingLeave)
+                {
+                    _debouncingLeave = false;
+                    _log("Presence: leave debounce cancelled (sensor waking up).");
+                }
+            }
+            else if (_waking && r.State == 2 && (DateTime.UtcNow - _wakingSince).TotalSeconds < WakeGraceSeconds)
+            {
+                // Still inside wake-up window (Ready+False usually precedes Ready+True by ~100-500 ms).
             }
             else if (_present && ((r.Present.HasValue && !r.Present.Value) || r.State == 4))
             {
-                OnLeave();
+                BeginLeaveDebounce();
             }
             UpdateStatus();
+        }
+
+        private void BeginLeaveDebounce()
+        {
+            if (_debouncingLeave)
+            {
+                return;
+            }
+            if ((DateTime.UtcNow - _lastPresentAt).TotalSeconds < PostPresentCooldownSeconds && IsRecentInput())
+            {
+                _log("Presence: ignoring away report right after user returned.");
+                return;
+            }
+            _debouncingLeave = true;
+            _leaveDebounceStart = DateTime.UtcNow;
+            _log("Presence: away report received; confirming for " + LeaveDebounceSeconds.ToString("F1") + "s.");
+            _tick.Start();
+        }
+
+        private static bool IsRecentInput()
+        {
+            return IdleSeconds() < InputGraceSeconds;
         }
 
         private void OnPresent()
         {
             bool wasAway = !_present;
-            bool wasLocked = _lockedThisLeave;
+            bool wasDebouncing = _debouncingLeave;
             _present = true;
+            _waking = false;
+            _debouncingLeave = false;
             _graceWait = false;
             _lockedThisLeave = false;
-            _displayOffTimer.Stop();
+            _lastPresentAt = DateTime.UtcNow;
             CancelPending(true);
+            CancelLockAnimation();
             _tick.Stop();
+            if (wasDebouncing)
+            {
+                _log("Presence: leave debounce cancelled (user present).");
+            }
             if (wasAway)
             {
                 _log("Presence: user is back.");
-                if (_wakeOnApproach && (wasLocked || IsWorkstationLocked()))
-                {
-                    WakeDisplay();
-                }
             }
         }
 
         private void OnLeave()
         {
             _present = false;
+            _waking = false;
+            _debouncingLeave = false;
             _lockedThisLeave = false;
             CancelPending(true);
+            CancelLockAnimation();
             _graceWait = false;
             _log("Presence: user left.");
 
@@ -394,7 +363,30 @@ namespace Prescience.Daemon
 
             if (_present)
             {
+                if (_debouncingLeave)
+                {
+                    double debounced = (DateTime.UtcNow - _leaveDebounceStart).TotalSeconds;
+                    if (debounced >= LeaveDebounceSeconds)
+                    {
+                        _debouncingLeave = false;
+                        OnLeave();
+                        UpdateStatus();
+                    }
+                    return;
+                }
                 _tick.Stop();
+                return;
+            }
+
+            if (_lockAnim != null)
+            {
+                if (LastInputTick() != _inputTickAtStart)
+                {
+                    _log("Presence: input during lock animation; cancelled (sensor still reports away).");
+                    CancelLockAnimation();
+                    _graceWait = true;
+                    UpdateStatus();
+                }
                 return;
             }
 
@@ -417,6 +409,13 @@ namespace Prescience.Daemon
                 {
                     _log("Presence: auto-lock paused (" + reason + "); countdown cancelled.");
                     CancelPending(true);
+                    _graceWait = true;
+                    UpdateStatus();
+                }
+                if (_lockAnim != null)
+                {
+                    _log("Presence: auto-lock paused (" + reason + "); animation cancelled.");
+                    CancelLockAnimation();
                     _graceWait = true;
                     UpdateStatus();
                 }
@@ -460,12 +459,40 @@ namespace Prescience.Daemon
             HideDim();
             _pending = false;
             _graceWait = false;
+
+            if (_lockAnim != null)
+            {
+                return;
+            }
+
+            _log("Presence: playing lock animation.");
+            try
+            {
+                _lockAnim = new LockAnimationOverlay(CompleteLock);
+                _tick.Start();
+            }
+            catch (Exception ex)
+            {
+                _log("Presence: lock animation failed (" + ex.Message + "); locking immediately.");
+                CompleteLock();
+            }
+            UpdateStatus();
+        }
+
+        private void CompleteLock()
+        {
+            _lockAnim = null;
+            if (_disposed || _present)
+            {
+                return;
+            }
+
             _lockedThisLeave = true;
             _lockedAt = DateTime.UtcNow;
 
             if (_dryRun)
             {
-                _log("[DryRun] Presence: would lock the workstation and turn off the display now.");
+                _log("[DryRun] Presence: would lock the workstation now.");
             }
             else if (!LockWorkStation())
             {
@@ -475,88 +502,17 @@ namespace Prescience.Daemon
             else
             {
                 _log("Presence: workstation locked.");
-                _displayOffTimer.Stop();
-                _displayOffTimer.Start();
             }
             UpdateStatus();
         }
 
-        private void TurnOffDisplay()
+        private void CancelLockAnimation()
         {
-            if (_disposed || _present)
+            if (_lockAnim != null)
             {
-                return;
+                _lockAnim.Dispose();
+                _lockAnim = null;
             }
-            if (!PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_OFF))
-            {
-                int err = Marshal.GetLastWin32Error();
-                _log("Presence: failed to turn off display (Win32 error " + err + ").");
-            }
-            else
-            {
-                _log("Presence: display turned off.");
-            }
-        }
-
-        private void WakeDisplay()
-        {
-            DateTime now = DateTime.UtcNow;
-            if ((now - _lastWakeAttempt).TotalSeconds < WakeCooldownSeconds)
-            {
-                return;
-            }
-            _lastWakeAttempt = now;
-
-            if (_dryRun)
-            {
-                _log("[DryRun] Presence: would wake display on approach.");
-                return;
-            }
-
-            _log("Presence: waking display on approach.");
-            // One-shot pulse (no ES_CONTINUOUS) asks Windows to turn the display on without holding a wake lock.
-            SetThreadExecutionState(ES_DISPLAY_REQUIRED);
-            PostMessage(HWND_BROADCAST, WM_SYSCOMMAND, SC_MONITORPOWER, MONITOR_ON);
-
-            // Simulate a spacebar press only if the workstation is actually locked, so we never type
-            // into an active app. Note: Windows UIPI may block SendInput on the Winlogon secure desktop
-            // from an unelevated process; log the result so we can verify during testing.
-            if (IsWorkstationLocked())
-            {
-                TrySendSpaceKey();
-            }
-        }
-
-        private void TrySendSpaceKey()
-        {
-            var inputs = new INPUT[2];
-            inputs[0].type = INPUT_KEYBOARD;
-            inputs[0].u.ki.wVk = VK_SPACE;
-            inputs[1].type = INPUT_KEYBOARD;
-            inputs[1].u.ki.wVk = VK_SPACE;
-            inputs[1].u.ki.dwFlags = KEYEVENTF_KEYUP;
-
-            uint sent = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
-            if (sent == 0)
-            {
-                int err = Marshal.GetLastWin32Error();
-                _log("Presence: Space key wake blocked/failed (Win32 error " + err + ").");
-            }
-            else
-            {
-                _log("Presence: sent Space key to wake lock screen / Windows Hello.");
-            }
-        }
-
-        private static bool IsWorkstationLocked()
-        {
-            IntPtr desktop = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
-            if (desktop == IntPtr.Zero)
-            {
-                return true; // Unelevated access to the Winlogon secure desktop is denied while locked.
-            }
-            CloseDesktop(desktop);
-            return false;
         }
 
         // ------------------------------------------------------------ dim overlay
@@ -633,7 +589,7 @@ namespace Prescience.Daemon
             {
                 status = "Presence: away (locked)";
             }
-            else if (_pending)
+            else if (_pending || _lockAnim != null)
             {
                 status = "Presence: away (locking...)";
             }
@@ -661,10 +617,9 @@ namespace Prescience.Daemon
             }
             _disposed = true;
             StopReader();
-            _displayOffTimer.Stop();
-            _displayOffTimer.Dispose();
             _tick.Stop();
             _tick.Dispose();
+            CancelLockAnimation();
             HideDim();
             _ui.Dispose();
         }

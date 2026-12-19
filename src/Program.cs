@@ -43,6 +43,7 @@ namespace Prescience
         private static int Main(string[] args)
         {
             bool runConfig = false;
+            bool previewAnim = false;
             bool dryRun = false;
             bool skipPowerConfig = false;
             string logPath = null;
@@ -55,6 +56,10 @@ namespace Prescience
                 if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
                     runConfig = true;
+                }
+                else if (string.Equals(arg, "--preview-lock-animation", StringComparison.OrdinalIgnoreCase))
+                {
+                    previewAnim = true;
                 }
                 else if (string.Equals(arg, "--presence-lock-delay", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out number))
                 {
@@ -78,6 +83,18 @@ namespace Prescience
                 {
                     logPath = args[++i];
                 }
+            }
+
+            if (previewAnim)
+            {
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                using (var ctx = new ApplicationContext())
+                using (var anim = new LockAnimationOverlay(ctx.ExitThread))
+                {
+                    Application.Run(ctx);
+                }
+                return 0;
             }
 
             if (runConfig)

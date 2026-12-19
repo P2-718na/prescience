@@ -27,7 +27,6 @@ namespace Prescience.Config
 
         private NumericUpDown _numLockDelay;
         private NumericUpDown _numDimLead;
-        private CheckBox _chkWakeOnApproach;
         private CheckBox _chkDisableOnExtMonitor;
         private CheckBox _chkDisableLidLockOnExtMonitor;
 
@@ -43,7 +42,7 @@ namespace Prescience.Config
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(490, 444);
+            ClientSize = new Size(490, 420);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildUi();
@@ -93,31 +92,23 @@ namespace Prescience.Config
             {
                 Text = "Presence Sensing — Behavior",
                 Location = new Point(12, 74),
-                Size = new Size(466, 76)
-            };
-
-            _chkWakeOnApproach = new CheckBox
-            {
-                Text = "Wake display on approach (triggers Windows Hello)",
-                Location = new Point(14, 22),
-                Size = new Size(438, 22)
+                Size = new Size(466, 52)
             };
 
             _chkDisableOnExtMonitor = new CheckBox
             {
                 Text = "Disable presence auto-lock when an external monitor is connected",
-                Location = new Point(14, 46),
+                Location = new Point(14, 22),
                 Size = new Size(438, 22)
             };
 
-            grpPresenceBehavior.Controls.Add(_chkWakeOnApproach);
             grpPresenceBehavior.Controls.Add(_chkDisableOnExtMonitor);
 
             // 3. Lid Closing — Workstation Lock
             var grpLidBehavior = new GroupBox
             {
                 Text = "Lid Closing — Workstation Lock",
-                Location = new Point(12, 156),
+                Location = new Point(12, 132),
                 Size = new Size(466, 52)
             };
 
@@ -134,7 +125,7 @@ namespace Prescience.Config
             var grpDisableApps = new GroupBox
             {
                 Text = "Presence Sensing — Apps That Pause Auto-Lock While Running",
-                Location = new Point(12, 214),
+                Location = new Point(12, 190),
                 Size = new Size(466, 170)
             };
 
@@ -191,7 +182,7 @@ namespace Prescience.Config
             var btnSaveAll = new Button
             {
                 Text = "Save All",
-                Location = new Point(12, 390),
+                Location = new Point(12, 366),
                 Size = new Size(466, 30)
             };
             btnSaveAll.Click += (s, e) => SaveAll();
@@ -199,7 +190,7 @@ namespace Prescience.Config
             _lblStatus = new Label
             {
                 Text = "Ready.",
-                Location = new Point(14, 423),
+                Location = new Point(14, 399),
                 Size = new Size(462, 18),
                 ForeColor = SystemColors.GrayText
             };
@@ -214,7 +205,6 @@ namespace Prescience.Config
         {
             _numLockDelay.Value = Clamp(_numLockDelay, ReadDword(PrescienceKey, "PresenceLockDelaySeconds", 0));
             _numDimLead.Value = Clamp(_numDimLead, ReadDword(PrescienceKey, "PresenceDimLeadSeconds", 0));
-            _chkWakeOnApproach.Checked = ReadDword(PrescienceKey, "PresenceWakeOnApproach", 1) != 0;
 
             int disableExt = ReadDword(PrescienceKey, "DisablePresenceOnExternalMonitor", -1);
             if (disableExt == -1)
@@ -233,7 +223,6 @@ namespace Prescience.Config
             {
                 WriteDword(PrescienceKey, "PresenceLockDelaySeconds", (int)_numLockDelay.Value);
                 WriteDword(PrescienceKey, "PresenceDimLeadSeconds", (int)_numDimLead.Value);
-                WriteDword(PrescienceKey, "PresenceWakeOnApproach", _chkWakeOnApproach.Checked ? 1 : 0);
                 WriteDword(PrescienceKey, "DisablePresenceOnExternalMonitor", _chkDisableOnExtMonitor.Checked ? 1 : 0);
                 WriteDword(PrescienceKey, "DisableLidLockWithExternalMonitor", _chkDisableLidLockOnExtMonitor.Checked ? 1 : 0);
 
