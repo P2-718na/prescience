@@ -270,7 +270,7 @@ namespace Prescience.Daemon
             };
 
             _networkPollTimer = new System.Windows.Forms.Timer();
-            _networkPollTimer.Interval = 30000;
+            _networkPollTimer.Interval = 120000;
             _networkPollTimer.Tick += (s, e) => RefreshProfile(false);
             _networkPollTimer.Start();
 
