@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.ServiceProcess;
 using System.Text;
 using Microsoft.Win32;
 
@@ -313,6 +314,127 @@ namespace Prescience
         private static int Clamp(int value, int min, int max)
         {
             return value < min ? min : (value > max ? max : value);
+        }
+    }
+
+    internal static class EllipticVlsHelper
+    {
+        private const string SoftwareBase = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor";
+        private const string ServiceBase = @"SYSTEM\CurrentControlSet\Services\EllipticVLS";
+        private const string ServiceName = "EllipticVLS";
+
+        public static bool UseDefaultThinkPadEngine()
+        {
+            return ReadDword(ProfileStore.PrescienceKey, "UseDefaultThinkPadEngine", 0) != 0;
+        }
+
+        public static void SetUseDefaultThinkPadEngine(bool useDefault)
+        {
+            using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey key = hklm.CreateSubKey(ProfileStore.PrescienceKey))
+            {
+                key.SetValue("UseDefaultThinkPadEngine", useDefault ? 1 : 0, RegistryValueKind.DWord);
+            }
+        }
+
+        public static bool NeedsVlsSync(bool useDefaultEngine)
+        {
+            int desired = useDefaultEngine ? 1 : 0;
+            int enableAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "Enable", -1);
+            int enableDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "Enable", -1);
+            if (enableAc == -1 && enableDc == -1)
+            {
+                return false; // EllipticVLS not installed on this machine.
+            }
+            if (!useDefaultEngine)
+            {
+                return (enableAc != -1 && enableAc != desired) || (enableDc != -1 && enableDc != desired);
+            }
+            // Only re-enable if Prescience was the one that disabled it (or if it is currently 0 when explicitly selected).
+            return (enableAc != -1 && enableAc != desired) || (enableDc != -1 && enableDc != desired);
+        }
+
+        /// <summary>
+        /// Aligns EllipticVLS's Enable flags with the selected engine (0 for Prescience's custom engine,
+        /// 1 for the default ThinkPad engine) and restarts EllipticVLS only when a value changed.
+        /// Requires Administrator privileges.
+        /// </summary>
+        public static bool SyncVlsEngineState(bool useDefaultEngine)
+        {
+            if (!NeedsVlsSync(useDefaultEngine))
+            {
+                return false;
+            }
+
+            int desired = useDefaultEngine ? 1 : 0;
+            WriteDwordBoth(@"UserSettings\PluggedIn", "Enable", desired);
+            WriteDwordBoth(@"UserSettings\OnBattery", "Enable", desired);
+
+            using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (RegistryKey key = hklm.CreateSubKey(ProfileStore.PrescienceKey))
+            {
+                key.SetValue("PrescienceDisabledVls", useDefaultEngine ? 0 : 1, RegistryValueKind.DWord);
+            }
+
+            RestartVlsService();
+            return true;
+        }
+
+        private static void RestartVlsService()
+        {
+            try
+            {
+                using (var sc = new ServiceController(ServiceName))
+                {
+                    if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
+                    {
+                        sc.Stop();
+                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+                    }
+                    sc.Start();
+                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+                }
+            }
+            catch
+            {
+                // Ignore if EllipticVLS is absent or cannot be restarted.
+            }
+        }
+
+        private static int ReadDword(string subKey, string name, int fallback)
+        {
+            try
+            {
+                using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (RegistryKey key = hklm.OpenSubKey(subKey, false))
+                {
+                    if (key == null) return fallback;
+                    object val = key.GetValue(name);
+                    return val != null ? Convert.ToInt32(val) : fallback;
+                }
+            }
+            catch
+            {
+                return fallback;
+            }
+        }
+
+        private static void WriteDwordBoth(string relativeSubKey, string name, int value)
+        {
+            using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            {
+                using (RegistryKey key = hklm.CreateSubKey(SoftwareBase + "\\" + relativeSubKey))
+                {
+                    key.SetValue(name, value, RegistryValueKind.DWord);
+                }
+                using (RegistryKey svcKey = hklm.OpenSubKey(ServiceBase + "\\" + relativeSubKey, true))
+                {
+                    if (svcKey != null)
+                    {
+                        svcKey.SetValue(name, value, RegistryValueKind.DWord);
+                    }
+                }
+            }
         }
     }
 }

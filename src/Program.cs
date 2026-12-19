@@ -43,33 +43,26 @@ namespace Prescience
         private static int Main(string[] args)
         {
             bool runConfig = false;
+            bool syncVls = false;
             bool previewAnim = false;
             bool dryRun = false;
             bool skipPowerConfig = false;
             string logPath = null;
-            var presenceOptions = new PresenceOptions();
 
             for (int i = 0; i < args.Length; i++)
             {
                 string arg = args[i];
-                int number;
                 if (string.Equals(arg, "--config", StringComparison.OrdinalIgnoreCase))
                 {
                     runConfig = true;
                 }
+                else if (string.Equals(arg, "--sync-vls", StringComparison.OrdinalIgnoreCase))
+                {
+                    syncVls = true;
+                }
                 else if (string.Equals(arg, "--preview-lock-animation", StringComparison.OrdinalIgnoreCase))
                 {
                     previewAnim = true;
-                }
-                else if (string.Equals(arg, "--presence-lock-delay", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out number))
-                {
-                    presenceOptions.LockDelaySeconds = number;
-                    i++;
-                }
-                else if (string.Equals(arg, "--presence-dim-lead", StringComparison.OrdinalIgnoreCase) && i + 1 < args.Length && int.TryParse(args[i + 1], out number))
-                {
-                    presenceOptions.DimLeadSeconds = number;
-                    i++;
                 }
                 else if (string.Equals(arg, "--dry-run", StringComparison.OrdinalIgnoreCase))
                 {
@@ -89,6 +82,15 @@ namespace Prescience
             Application.ThreadException += (s, e) => LogCrash("UI ThreadException", e.Exception, runConfig);
             AppDomain.CurrentDomain.UnhandledException += (s, e) => LogCrash("UnhandledException", e.ExceptionObject as Exception, runConfig);
 
+            if (syncVls)
+            {
+                if (IsAdministrator())
+                {
+                    EllipticVlsHelper.SyncVlsEngineState(EllipticVlsHelper.UseDefaultThinkPadEngine());
+                }
+                return 0;
+            }
+
             if (previewAnim)
             {
                 Application.EnableVisualStyles();
@@ -106,7 +108,7 @@ namespace Prescience
                 return RunConfigMode();
             }
 
-            return RunDaemonMode(dryRun, skipPowerConfig, logPath, presenceOptions);
+            return RunDaemonMode(dryRun, skipPowerConfig, logPath);
         }
 
         private static int RunConfigMode()
@@ -134,7 +136,7 @@ namespace Prescience
             return 0;
         }
 
-        private static int RunDaemonMode(bool dryRun, bool skipPowerConfig, string logPath, PresenceOptions presenceOptions)
+        private static int RunDaemonMode(bool dryRun, bool skipPowerConfig, string logPath)
         {
             bool createdNew;
             using (var mutex = new Mutex(false, DaemonMutexName, out createdNew))
@@ -151,10 +153,15 @@ namespace Prescience
                     ConfigurePowerPlan(logPath);
                 }
 
+                if (!dryRun)
+                {
+                    EnsureVlsSyncedForSelectedEngine(logPath);
+                }
+
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
-                using (var monitor = new PrescienceMonitor(dryRun, logPath, presenceOptions))
+                using (var monitor = new PrescienceMonitor(dryRun, logPath))
                 using (var trayContext = new PrescienceTrayContext(monitor))
                 {
                     monitor.Log("Monitoring lid switch and presence overrides" + (dryRun ? " (dry-run)" : "") + ".");
@@ -268,6 +275,63 @@ namespace Prescience
                 {
                     // Ignore UI errors during crash handling.
                 }
+            }
+        }
+
+        private static void EnsureVlsSyncedForSelectedEngine(string logPath)
+        {
+            bool useDefault = EllipticVlsHelper.UseDefaultThinkPadEngine();
+            if (!EllipticVlsHelper.NeedsVlsSync(useDefault))
+            {
+                return;
+            }
+
+            if (IsAdministrator())
+            {
+                try
+                {
+                    if (EllipticVlsHelper.SyncVlsEngineState(useDefault))
+                    {
+                        PrescienceMonitor.WriteLog(logPath, useDefault
+                            ? "Re-enabled default ThinkPad presence engine (EllipticVLS)."
+                            : "Disabled default ThinkPad presence engine (EllipticVLS).");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    PrescienceMonitor.WriteLog(logPath, "Failed to sync EllipticVLS state: " + ex.Message);
+                }
+                return;
+            }
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = Application.ExecutablePath,
+                    Arguments = "--sync-vls",
+                    UseShellExecute = true,
+                    Verb = "runas",
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                using (Process proc = Process.Start(psi))
+                {
+                    if (proc != null)
+                    {
+                        proc.WaitForExit(35000);
+                    }
+                }
+            }
+            catch (Win32Exception ex)
+            {
+                if (ex.NativeErrorCode != 1223) // ERROR_CANCELLED
+                {
+                    PrescienceMonitor.WriteLog(logPath, "Failed to elevate for EllipticVLS sync: " + ex.Message);
+                }
+            }
+            catch (Exception ex)
+            {
+                PrescienceMonitor.WriteLog(logPath, "Failed to elevate for EllipticVLS sync: " + ex.Message);
             }
         }
 

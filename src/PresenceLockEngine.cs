@@ -7,13 +7,6 @@ using Microsoft.Win32;
 
 namespace Prescience.Daemon
 {
-    // Optional command-line overrides used for testing without touching the registry.
-    internal sealed class PresenceOptions
-    {
-        public int? LockDelaySeconds;
-        public int? DimLeadSeconds;
-    }
-
     // Prescience's own presence dim/lock policy, driven by the Elliptic presence sensor.
     //
     // Sensor semantics (see MAINTAINERS.md): the presence flag is a level that is reported on change
@@ -56,7 +49,6 @@ namespace Prescience.Daemon
         private readonly bool _dryRun;
         private readonly Action<string> _log;
         private readonly Func<string> _suppressedReason;
-        private readonly PresenceOptions _options;
         private readonly Control _ui;
         private readonly System.Windows.Forms.Timer _tick;
         private readonly System.Windows.Forms.Timer _postBlackoutTimer;
@@ -67,6 +59,7 @@ namespace Prescience.Daemon
         private LockAnimationOverlay _lockAnim;
         private bool _disposed;
 
+        private bool _enabled;
         private int _lockDelay;
         private int _dimLead;
         private ProfileKind _activeProfile = ProfileKind.Default;
@@ -95,12 +88,11 @@ namespace Prescience.Daemon
             get { return _status; }
         }
 
-        public PresenceLockEngine(bool dryRun, Action<string> log, Func<string> suppressedReason, PresenceOptions options, ProfileKind initialProfile, ProfileSettings initialSettings)
+        public PresenceLockEngine(bool dryRun, Action<string> log, Func<string> suppressedReason, ProfileKind initialProfile, ProfileSettings initialSettings, bool enabled)
         {
             _dryRun = dryRun;
             _log = log;
             _suppressedReason = suppressedReason;
-            _options = options ?? new PresenceOptions();
 
             _ui = new Control();
             IntPtr forceHandle = _ui.Handle; // create the handle on the UI thread so BeginInvoke works
@@ -113,7 +105,7 @@ namespace Prescience.Daemon
             _postBlackoutTimer = new System.Windows.Forms.Timer();
             _postBlackoutTimer.Tick += OnPostBlackoutTick;
 
-            ApplyProfile(initialProfile, initialSettings);
+            ApplyProfile(initialProfile, initialSettings, enabled);
         }
 
         // ------------------------------------------------------------ settings
@@ -123,22 +115,18 @@ namespace Prescience.Daemon
             return value < min ? min : (value > max ? max : value);
         }
 
-        public void ReloadSettings()
-        {
-            ApplyProfile(ProfileKind.Default, ProfileStore.Load(ProfileKind.Default));
-        }
-
-        public void ApplyProfile(ProfileKind profile, ProfileSettings settings)
+        public void ApplyProfile(ProfileKind profile, ProfileSettings settings, bool enabled)
         {
             if (settings == null)
             {
                 settings = new ProfileSettings();
             }
 
-            int lockDelay = Clamp(_options.LockDelaySeconds.HasValue ? _options.LockDelaySeconds.Value : settings.LockDelaySeconds, 0, 3600);
-            int dimLead = Clamp(_options.DimLeadSeconds.HasValue ? _options.DimLeadSeconds.Value : settings.DimLeadSeconds, 0, 600);
+            int lockDelay = Clamp(settings.LockDelaySeconds, 0, 3600);
+            int dimLead = Clamp(settings.DimLeadSeconds, 0, 600);
 
-            bool changed = !_settingsLogged || profile != _activeProfile || lockDelay != _lockDelay || dimLead != _dimLead;
+            bool changed = !_settingsLogged || enabled != _enabled || profile != _activeProfile || lockDelay != _lockDelay || dimLead != _dimLead;
+            _enabled = enabled;
             _activeProfile = profile;
             _lockDelay = lockDelay;
             _dimLead = dimLead;
@@ -146,13 +134,38 @@ namespace Prescience.Daemon
 
             if (changed)
             {
-                _log("Presence engine active [" + ProfileStore.DisplayName(profile) + "] (dim "
-                    + (dimLead == 0 ? "off" : dimLead + "s") + ", lock delay "
-                    + (lockDelay == 0 ? "0s" : lockDelay + "s after dim")
-                    + (_dryRun ? ", dry-run" : "") + ").");
+                if (enabled)
+                {
+                    _log("Presence engine active [" + ProfileStore.DisplayName(profile) + "] (dim "
+                        + (dimLead == 0 ? "off" : dimLead + "s") + ", lock delay "
+                        + (lockDelay == 0 ? "0s" : lockDelay + "s after dim")
+                        + (_dryRun ? ", dry-run" : "") + ").");
+                }
+                else
+                {
+                    _log("Presence engine paused (using default ThinkPad presence engine).");
+                }
             }
 
-            StartReader();
+            if (enabled)
+            {
+                StartReader();
+            }
+            else
+            {
+                StopReader();
+                CancelPending(true);
+                if (_postBlackoutStage == 0)
+                {
+                    CancelLockAnimation();
+                }
+                _debouncingLeave = false;
+                _waking = false;
+                _graceWait = false;
+                _present = true;
+                _lockedThisLeave = false;
+                _tick.Stop();
+            }
             UpdateStatus();
         }
 
@@ -215,7 +228,7 @@ namespace Prescience.Daemon
 
         private void OnReport(SensorReport r)
         {
-            if (_disposed)
+            if (_disposed || !_enabled)
             {
                 return;
             }
@@ -369,7 +382,7 @@ namespace Prescience.Daemon
         // Runs every 250 ms while a leave is being processed.
         private void Evaluate()
         {
-            if (_disposed)
+            if (_disposed || !_enabled)
             {
                 _tick.Stop();
                 return;
@@ -664,7 +677,11 @@ namespace Prescience.Daemon
         private void UpdateStatus()
         {
             string status;
-            if (!_sensorSeen)
+            if (!_enabled)
+            {
+                status = "Presence: ThinkPad engine";
+            }
+            else if (!_sensorSeen)
             {
                 status = "Presence: waiting for sensor";
             }

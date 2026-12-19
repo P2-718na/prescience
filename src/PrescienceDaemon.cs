@@ -230,11 +230,6 @@ namespace Prescience.Daemon
         }
 
         public PrescienceMonitor(bool dryRun, string logPath)
-            : this(dryRun, logPath, null)
-        {
-        }
-
-        public PrescienceMonitor(bool dryRun, string logPath, PresenceOptions presenceOptions)
         {
             _dryRun = dryRun;
             _logPath = string.IsNullOrWhiteSpace(logPath) ? null : logPath;
@@ -285,13 +280,14 @@ namespace Prescience.Daemon
             SyncBlocklistTimer();
             EvaluateAutoLockSuppression();
 
+            bool useCustomEngine = !EllipticVlsHelper.UseDefaultThinkPadEngine();
             _presenceEngine = new PresenceLockEngine(
                 dryRun,
                 Log,
                 () => _holdingDisplayRequired ? (_pauseReason ?? "paused") : null,
-                presenceOptions,
                 _activeProfile,
-                initialSettings);
+                initialSettings,
+                useCustomEngine);
             _presenceEngine.PresenceChanged += s =>
             {
                 Action<string> handler = PresenceChanged;
@@ -352,9 +348,10 @@ namespace Prescience.Daemon
                 Log("Active profile: " + ProfileStore.DisplayName(profile) + (string.IsNullOrEmpty(ssid) ? " (no Wi-Fi)" : " (Wi-Fi: " + ssid + ")"));
             }
 
+            bool useCustomEngine = !EllipticVlsHelper.UseDefaultThinkPadEngine();
             if (_presenceEngine != null)
             {
-                _presenceEngine.ApplyProfile(profile, settings);
+                _presenceEngine.ApplyProfile(profile, settings, useCustomEngine);
             }
 
             EvaluateAutoLockSuppression();

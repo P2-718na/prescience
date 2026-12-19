@@ -3,10 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.ServiceProcess;
 using System.Threading;
 using System.Windows.Forms;
-using Microsoft.Win32;
 
 namespace Prescience.Config
 {
@@ -14,17 +12,14 @@ namespace Prescience.Config
     {
         public const string WindowTitle = "Prescience — Presence & Lid Lock Config";
 
-        private const string SoftwareBase = @"SOFTWARE\Elliptic Labs\Virtual Lock Sensor";
-        private const string ServiceBase = @"SYSTEM\CurrentControlSet\Services\EllipticVLS";
-        private const string PrescienceKey = @"SOFTWARE\Prescience";
         private const string BlocklistPath = @"C:\ProgramData\Prescience\disable_autolock_apps.txt";
         private const string LegacyBlocklistPath = @"C:\ProgramData\PresenceLockConfig\disable_autolock_apps.txt";
         private const string ConfigChangedEventName = @"Local\PrescienceConfigChanged";
-        private const string ServiceName = "EllipticVLS";
 
         private sealed class ProfileTabControls
         {
             public ProfileKind Kind;
+            public GroupBox GrpTimings;
             public NumericUpDown NumLockDelay;
             public NumericUpDown NumDimLead;
             public CheckBox ChkDisablePresenceExt;
@@ -37,6 +32,7 @@ namespace Prescience.Config
         private Icon _formIcon;
 
         private Label _lblWifiBanner;
+        private CheckBox _chkUseThinkPadEngine;
         private TabControl _tabs;
         private readonly ProfileTabControls[] _profileControls = new ProfileTabControls[2];
         private string _currentSsid;
@@ -54,7 +50,7 @@ namespace Prescience.Config
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(510, 636);
+            ClientSize = new Size(510, 666);
             Font = new Font("Segoe UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
 
             BuildUi();
@@ -156,10 +152,18 @@ namespace Prescience.Config
                 _lstDisableApps, _cmbDisableAppInput, btnAddDisableApp, btnBrowseDisableApp, btnRemoveDisableApp, btnRefreshDisableApps
             });
 
+            _chkUseThinkPadEngine = new CheckBox
+            {
+                Text = "Use default ThinkPad presence engine instead of Prescience",
+                Location = new Point(14, 578),
+                Size = new Size(482, 22)
+            };
+            _chkUseThinkPadEngine.CheckedChanged += (s, e) => UpdateTimingControlsEnabled();
+
             _btnSaveAll = new Button
             {
                 Text = "Save All",
-                Location = new Point(12, 576),
+                Location = new Point(12, 606),
                 Size = new Size(486, 32)
             };
             _btnSaveAll.Click += (s, e) => SaveAll();
@@ -167,14 +171,14 @@ namespace Prescience.Config
             _lblStatus = new Label
             {
                 Text = "Ready.",
-                Location = new Point(14, 612),
+                Location = new Point(14, 642),
                 Size = new Size(482, 18),
                 ForeColor = SystemColors.GrayText
             };
 
             Controls.AddRange(new Control[]
             {
-                _lblWifiBanner, _tabs, grpDisableApps, _btnSaveAll, _lblStatus
+                _lblWifiBanner, _tabs, grpDisableApps, _chkUseThinkPadEngine, _btnSaveAll, _lblStatus
             });
         }
 
@@ -190,6 +194,7 @@ namespace Prescience.Config
                 Location = new Point(10, 10),
                 Size = new Size(458, 72)
             };
+            ctrl.GrpTimings = grpTimings;
 
             var lblDimLead = new Label { Text = "Dim duration:", Location = new Point(14, 24), AutoSize = true };
             ctrl.NumDimLead = new NumericUpDown { Location = new Point(102, 21), Width = 64, Minimum = 0, Maximum = 600, Value = 0 };
@@ -308,6 +313,7 @@ namespace Prescience.Config
         private void LoadState()
         {
             _currentSsid = WifiHelper.GetConnectedSsid();
+            _chkUseThinkPadEngine.Checked = EllipticVlsHelper.UseDefaultThinkPadEngine();
 
             foreach (ProfileTabControls ctrl in _profileControls)
             {
@@ -346,7 +352,20 @@ namespace Prescience.Config
                 }
             }
 
+            UpdateTimingControlsEnabled();
             RefreshDisableAppsAndRunning();
+        }
+
+        private void UpdateTimingControlsEnabled()
+        {
+            bool customEnabled = !_chkUseThinkPadEngine.Checked;
+            foreach (ProfileTabControls ctrl in _profileControls)
+            {
+                if (ctrl != null && ctrl.GrpTimings != null)
+                {
+                    ctrl.GrpTimings.Enabled = customEnabled;
+                }
+            }
         }
 
         private void UpdateWifiBanner()
@@ -427,6 +446,9 @@ namespace Prescience.Config
         {
             try
             {
+                bool useThinkPadEngine = _chkUseThinkPadEngine.Checked;
+                EllipticVlsHelper.SetUseDefaultThinkPadEngine(useThinkPadEngine);
+
                 foreach (ProfileTabControls ctrl in _profileControls)
                 {
                     var settings = new ProfileSettings
@@ -448,20 +470,24 @@ namespace Prescience.Config
                 SaveDisableApps(apps);
 
                 UpdateWifiBanner();
-                if (NeedsEllipticVlsDisable())
+                if (EllipticVlsHelper.NeedsVlsSync(useThinkPadEngine))
                 {
                     _btnSaveAll.Enabled = false;
-                    SetStatus("Saved profiles; disabling built-in Elliptic lock logic...");
+                    SetStatus(useThinkPadEngine
+                        ? "Saved profiles; re-enabling default ThinkPad presence engine..."
+                        : "Saved profiles; disabling default ThinkPad presence engine...");
                     ThreadPool.QueueUserWorkItem(delegate
                     {
-                        string statusMsg = "Saved all profiles and disabled built-in Elliptic lock logic.";
+                        string statusMsg = useThinkPadEngine
+                            ? "Saved all profiles and re-enabled default ThinkPad presence engine."
+                            : "Saved all profiles and disabled default ThinkPad presence engine.";
                         try
                         {
-                            EnsureEllipticVlsDisabled();
+                            EllipticVlsHelper.SyncVlsEngineState(useThinkPadEngine);
                         }
                         catch (Exception ex)
                         {
-                            statusMsg = "Saved profiles (warning: could not disable EllipticVLS: " + ex.Message + ").";
+                            statusMsg = "Saved profiles (warning: could not update EllipticVLS: " + ex.Message + ").";
                         }
                         try
                         {
@@ -489,29 +515,6 @@ namespace Prescience.Config
             {
                 ShowError("Failed to save settings", ex);
             }
-        }
-
-        private static bool NeedsEllipticVlsDisable()
-        {
-            int enableAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "Enable", 0);
-            int enableDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "Enable", 0);
-            return enableAc != 0 || enableDc != 0;
-        }
-
-        // Turn off EllipticVLS's own lock logic so it doesn't fight Prescience. Track that Prescience
-        // disabled it via PrescienceDisabledVls and only restart the service when changing it.
-        private static bool EnsureEllipticVlsDisabled()
-        {
-            if (!NeedsEllipticVlsDisable())
-            {
-                return false;
-            }
-
-            WriteDwordBoth(@"UserSettings\PluggedIn", "Enable", 0);
-            WriteDwordBoth(@"UserSettings\OnBattery", "Enable", 0);
-            WriteDword(PrescienceKey, "PrescienceDisabledVls", 1);
-            RestartVlsService();
-            return true;
         }
 
         private void BrowseProcessInto(ComboBox target)
@@ -691,65 +694,6 @@ namespace Prescience.Config
             var sorted = new List<string>(names);
             sorted.Sort(StringComparer.OrdinalIgnoreCase);
             return sorted;
-        }
-
-        private static void RestartVlsService()
-        {
-            try
-            {
-                using (var sc = new ServiceController(ServiceName))
-                {
-                    if (sc.Status != ServiceControllerStatus.Stopped && sc.Status != ServiceControllerStatus.StopPending)
-                    {
-                        sc.Stop();
-                        sc.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
-                    }
-                    sc.Start();
-                    sc.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
-                }
-            }
-            catch
-            {
-                // Ignore if EllipticVLS is absent or cannot be restarted.
-            }
-        }
-
-        private static int ReadDword(string subKey, string name, int fallback)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var key = hklm.OpenSubKey(subKey, false))
-            {
-                if (key == null) return fallback;
-                object val = key.GetValue(name);
-                return val is int ? (int)val : fallback;
-            }
-        }
-
-        private static void WriteDword(string subKey, string name, int value)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            using (var key = hklm.CreateSubKey(subKey))
-            {
-                key.SetValue(name, value, RegistryValueKind.DWord);
-            }
-        }
-
-        private static void WriteDwordBoth(string relativeSubKey, string name, int value)
-        {
-            using (var hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
-            {
-                using (var key = hklm.CreateSubKey(SoftwareBase + "\\" + relativeSubKey))
-                {
-                    key.SetValue(name, value, RegistryValueKind.DWord);
-                }
-                using (var svcKey = hklm.OpenSubKey(ServiceBase + "\\" + relativeSubKey, true))
-                {
-                    if (svcKey != null)
-                    {
-                        svcKey.SetValue(name, value, RegistryValueKind.DWord);
-                    }
-                }
-            }
         }
 
         private static decimal Clamp(NumericUpDown nud, int value)
