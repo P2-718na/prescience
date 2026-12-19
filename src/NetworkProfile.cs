@@ -15,8 +15,8 @@ namespace Prescience
 
     internal sealed class ProfileSettings
     {
-        public int LockDelaySeconds;
-        public int DimLeadSeconds;
+        public int DimDelaySeconds;
+        public int DimDurationSeconds;
         public bool DisablePresenceOnExternalMonitor;
         public bool DisableLidLockOnExternalMonitor;
         public List<string> Ssids = new List<string>();
@@ -171,8 +171,8 @@ namespace Prescience
 
             var settings = new ProfileSettings
             {
-                LockDelaySeconds = Clamp(ReadDword(HomeSubKey, "PresenceLockDelaySeconds", defaults.LockDelaySeconds), 0, 3600),
-                DimLeadSeconds = Clamp(ReadDword(HomeSubKey, "PresenceDimLeadSeconds", defaults.DimLeadSeconds), 0, 600),
+                DimDelaySeconds = Clamp(ReadDword(HomeSubKey, "PresenceDimDelaySeconds", ReadDword(HomeSubKey, "PresenceLockDelaySeconds", defaults.DimDelaySeconds)), 0, 3600),
+                DimDurationSeconds = Clamp(ReadDword(HomeSubKey, "PresenceDimDurationSeconds", ReadDword(HomeSubKey, "PresenceDimLeadSeconds", defaults.DimDurationSeconds)), 0, 600),
                 DisablePresenceOnExternalMonitor = ReadDword(HomeSubKey, "DisablePresenceOnExternalMonitor", defaults.DisablePresenceOnExternalMonitor ? 1 : 0) != 0,
                 DisableLidLockOnExternalMonitor = ReadDword(HomeSubKey, "DisableLidLockWithExternalMonitor", defaults.DisableLidLockOnExternalMonitor ? 1 : 0) != 0,
                 Ssids = ReadMultiString(HomeSubKey, "Ssids")
@@ -190,8 +190,8 @@ namespace Prescience
 
             return new ProfileSettings
             {
-                LockDelaySeconds = Clamp(ReadDword(PrescienceKey, "PresenceLockDelaySeconds", 0), 0, 3600),
-                DimLeadSeconds = Clamp(ReadDword(PrescienceKey, "PresenceDimLeadSeconds", 0), 0, 600),
+                DimDelaySeconds = Clamp(ReadDword(PrescienceKey, "PresenceDimDelaySeconds", ReadDword(PrescienceKey, "PresenceLockDelaySeconds", 0)), 0, 3600),
+                DimDurationSeconds = Clamp(ReadDword(PrescienceKey, "PresenceDimDurationSeconds", ReadDword(PrescienceKey, "PresenceDimLeadSeconds", 0)), 0, 600),
                 DisablePresenceOnExternalMonitor = disablePresenceExt != 0,
                 DisableLidLockOnExternalMonitor = ReadDword(PrescienceKey, "DisableLidLockWithExternalMonitor", 0) != 0,
                 Ssids = new List<string>()
@@ -204,8 +204,8 @@ namespace Prescience
             using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (RegistryKey key = hklm.CreateSubKey(subKey))
             {
-                key.SetValue("PresenceLockDelaySeconds", Clamp(settings.LockDelaySeconds, 0, 3600), RegistryValueKind.DWord);
-                key.SetValue("PresenceDimLeadSeconds", Clamp(settings.DimLeadSeconds, 0, 600), RegistryValueKind.DWord);
+                key.SetValue("PresenceDimDelaySeconds", Clamp(settings.DimDelaySeconds, 0, 3600), RegistryValueKind.DWord);
+                key.SetValue("PresenceDimDurationSeconds", Clamp(settings.DimDurationSeconds, 0, 600), RegistryValueKind.DWord);
                 key.SetValue("DisablePresenceOnExternalMonitor", settings.DisablePresenceOnExternalMonitor ? 1 : 0, RegistryValueKind.DWord);
                 key.SetValue("DisableLidLockWithExternalMonitor", settings.DisableLidLockOnExternalMonitor ? 1 : 0, RegistryValueKind.DWord);
                 if (kind == ProfileKind.Home)

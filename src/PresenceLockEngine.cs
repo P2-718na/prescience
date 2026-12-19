@@ -60,8 +60,8 @@ namespace Prescience.Daemon
         private bool _disposed;
 
         private bool _enabled;
-        private int _lockDelay;
-        private int _dimLead;
+        private int _dimDelay;
+        private int _dimDuration;
         private ProfileKind _activeProfile = ProfileKind.Default;
         private bool _settingsLogged;
 
@@ -122,23 +122,22 @@ namespace Prescience.Daemon
                 settings = new ProfileSettings();
             }
 
-            int lockDelay = Clamp(settings.LockDelaySeconds, 0, 3600);
-            int dimLead = Clamp(settings.DimLeadSeconds, 0, 600);
+            int dimDelay = Clamp(settings.DimDelaySeconds, 0, 3600);
+            int dimDuration = Clamp(settings.DimDurationSeconds, 0, 600);
 
-            bool changed = !_settingsLogged || enabled != _enabled || profile != _activeProfile || lockDelay != _lockDelay || dimLead != _dimLead;
+            bool changed = !_settingsLogged || enabled != _enabled || profile != _activeProfile || dimDelay != _dimDelay || dimDuration != _dimDuration;
             _enabled = enabled;
             _activeProfile = profile;
-            _lockDelay = lockDelay;
-            _dimLead = dimLead;
+            _dimDelay = dimDelay;
+            _dimDuration = dimDuration;
             _settingsLogged = true;
 
             if (changed)
             {
                 if (enabled)
                 {
-                    _log("Presence engine active [" + ProfileStore.DisplayName(profile) + "] (dim "
-                        + (dimLead == 0 ? "off" : dimLead + "s") + ", lock delay "
-                        + (lockDelay == 0 ? "0s" : lockDelay + "s after dim")
+                    _log("Presence engine active [" + ProfileStore.DisplayName(profile) + "] (dim delay "
+                        + dimDelay + "s, dim duration " + dimDuration + "s"
                         + (_dryRun ? ", dry-run" : "") + ").");
                 }
                 else
@@ -365,8 +364,8 @@ namespace Prescience.Daemon
             _pendingStart = DateTime.UtcNow;
             _inputTickAtStart = LastInputTick();
             _dimmed = false;
-            int totalWait = _dimLead + _lockDelay;
-            _log("Presence: starting countdown (dim=" + _dimLead + "s, lock delay=" + _lockDelay + "s, total=" + totalWait + "s).");
+            int totalWait = _dimDelay + _dimDuration;
+            _log("Presence: starting countdown (dim delay=" + _dimDelay + "s, dim duration=" + _dimDuration + "s, total=" + totalWait + "s).");
             Evaluate();
         }
 
@@ -461,8 +460,8 @@ namespace Prescience.Daemon
                 }
 
                 double elapsed = (DateTime.UtcNow - _pendingStart).TotalSeconds;
-                int totalWait = _dimLead + _lockDelay;
-                if (_dimLead > 0 && !_dimmed)
+                int totalWait = _dimDelay + _dimDuration;
+                if (_dimDuration > 0 && !_dimmed && elapsed >= _dimDelay)
                 {
                     ShowDim();
                 }

@@ -20,8 +20,8 @@ namespace Prescience.Config
         {
             public ProfileKind Kind;
             public GroupBox GrpTimings;
-            public NumericUpDown NumLockDelay;
-            public NumericUpDown NumDimLead;
+            public NumericUpDown NumDimDelay;
+            public NumericUpDown NumDimDuration;
             public CheckBox ChkDisablePresenceExt;
             public CheckBox ChkDisableLidExt;
             public ListBox LstSsids;
@@ -187,7 +187,7 @@ namespace Prescience.Config
             var page = new TabPage(title) { UseVisualStyleBackColor = true };
             var ctrl = new ProfileTabControls { Kind = kind };
 
-            // 1. Presence Sensing — Dim Duration & Lock Delay
+            // 1. Presence Sensing — Dim Delay & Dim Duration
             var grpTimings = new GroupBox
             {
                 Text = "Presence Sensing — Timings (seconds)",
@@ -196,13 +196,13 @@ namespace Prescience.Config
             };
             ctrl.GrpTimings = grpTimings;
 
-            var lblDimLead = new Label { Text = "Dim duration:", Location = new Point(14, 24), AutoSize = true };
-            ctrl.NumDimLead = new NumericUpDown { Location = new Point(102, 21), Width = 64, Minimum = 0, Maximum = 600, Value = 0 };
-            var lblLockDelay = new Label { Text = "Lock delay:", Location = new Point(226, 24), AutoSize = true };
-            ctrl.NumLockDelay = new NumericUpDown { Location = new Point(298, 21), Width = 64, Minimum = 0, Maximum = 3600, Value = 0 };
+            var lblDimDelay = new Label { Text = "Dim delay:", Location = new Point(14, 24), AutoSize = true };
+            ctrl.NumDimDelay = new NumericUpDown { Location = new Point(84, 21), Width = 64, Minimum = 0, Maximum = 3600, Value = 0 };
+            var lblDimDuration = new Label { Text = "Dim duration:", Location = new Point(216, 24), AutoSize = true };
+            ctrl.NumDimDuration = new NumericUpDown { Location = new Point(304, 21), Width = 64, Minimum = 0, Maximum = 600, Value = 0 };
             var lblTimingHint = new Label
             {
-                Text = "Shows the open-eye preview for Dim duration, then waits Lock delay before locking.",
+                Text = "Waits Dim delay after leaving, shows the open-eye preview for Dim duration, then locks.",
                 Location = new Point(14, 48),
                 Size = new Size(432, 16),
                 ForeColor = SystemColors.GrayText
@@ -210,7 +210,7 @@ namespace Prescience.Config
 
             grpTimings.Controls.AddRange(new Control[]
             {
-                lblDimLead, ctrl.NumDimLead, lblLockDelay, ctrl.NumLockDelay, lblTimingHint
+                lblDimDelay, ctrl.NumDimDelay, lblDimDuration, ctrl.NumDimDuration, lblTimingHint
             });
 
             // 2. External Monitor Behavior
@@ -318,8 +318,8 @@ namespace Prescience.Config
             foreach (ProfileTabControls ctrl in _profileControls)
             {
                 ProfileSettings s = ProfileStore.Load(ctrl.Kind);
-                ctrl.NumLockDelay.Value = Clamp(ctrl.NumLockDelay, s.LockDelaySeconds);
-                ctrl.NumDimLead.Value = Clamp(ctrl.NumDimLead, s.DimLeadSeconds);
+                ctrl.NumDimDelay.Value = Clamp(ctrl.NumDimDelay, s.DimDelaySeconds);
+                ctrl.NumDimDuration.Value = Clamp(ctrl.NumDimDuration, s.DimDurationSeconds);
                 ctrl.ChkDisablePresenceExt.Checked = s.DisablePresenceOnExternalMonitor;
                 ctrl.ChkDisableLidExt.Checked = s.DisableLidLockOnExternalMonitor;
 
@@ -453,8 +453,8 @@ namespace Prescience.Config
                 {
                     var settings = new ProfileSettings
                     {
-                        LockDelaySeconds = (int)ctrl.NumLockDelay.Value,
-                        DimLeadSeconds = (int)ctrl.NumDimLead.Value,
+                        DimDelaySeconds = (int)ctrl.NumDimDelay.Value,
+                        DimDurationSeconds = (int)ctrl.NumDimDuration.Value,
                         DisablePresenceOnExternalMonitor = ctrl.ChkDisablePresenceExt.Checked,
                         DisableLidLockOnExternalMonitor = ctrl.ChkDisableLidExt.Checked,
                         Ssids = CollectSsids(ctrl)
