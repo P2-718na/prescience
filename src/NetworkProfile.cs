@@ -339,24 +339,58 @@ namespace Prescience
 
         public static bool NeedsVlsSync(bool useDefaultEngine)
         {
-            int desired = useDefaultEngine ? 1 : 0;
             int enableAc = ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "Enable", -1);
             int enableDc = ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "Enable", -1);
             if (enableAc == -1 && enableDc == -1)
             {
                 return false; // EllipticVLS not installed on this machine.
             }
+
             if (!useDefaultEngine)
             {
-                return (enableAc != -1 && enableAc != desired) || (enableDc != -1 && enableDc != desired);
+                return (enableAc != -1 && enableAc != 0) || (enableDc != -1 && enableDc != 0);
             }
-            // Only re-enable if Prescience was the one that disabled it (or if it is currently 0 when explicitly selected).
-            return (enableAc != -1 && enableAc != desired) || (enableDc != -1 && enableDc != desired);
+
+            int targetLock;
+            int targetDim;
+            int targetExt;
+            GetTargetVlsSettings(out targetLock, out targetDim, out targetExt);
+
+            if ((enableAc != -1 && enableAc != 1) || (enableDc != -1 && enableDc != 1))
+            {
+                return true;
+            }
+            if (ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "LockScreenTimeout", -1) != targetLock ||
+                ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "LockScreenTimeout", -1) != targetLock)
+            {
+                return true;
+            }
+            if (ReadDword(SoftwareBase + @"\SystemSettings\PluggedIn", "DimDuration", -1) != targetDim ||
+                ReadDword(SoftwareBase + @"\SystemSettings\OnBattery", "DimDuration", -1) != targetDim)
+            {
+                return true;
+            }
+            if (ReadDword(SoftwareBase + @"\UserSettings\PluggedIn", "EnableWithExternalMonitor", -1) != targetExt ||
+                ReadDword(SoftwareBase + @"\UserSettings\OnBattery", "EnableWithExternalMonitor", -1) != targetExt)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static void GetTargetVlsSettings(out int lockScreenTimeout, out int dimDuration, out int enableWithExtMonitor)
+        {
+            ProfileSettings defaults = ProfileStore.Load(ProfileKind.Default);
+            // EllipticVLS expects positive LockScreenTimeout (total seconds from leaving to lock) and DimDuration (1..300s).
+            dimDuration = Clamp(defaults.DimDurationSeconds, 1, 300);
+            lockScreenTimeout = Clamp(defaults.DimDelaySeconds + defaults.DimDurationSeconds, 1, 3600);
+            enableWithExtMonitor = defaults.DisablePresenceOnExternalMonitor ? 0 : 1;
         }
 
         /// <summary>
-        /// Aligns EllipticVLS's Enable flags with the selected engine (0 for Prescience's custom engine,
-        /// 1 for the default ThinkPad engine) and restarts EllipticVLS only when a value changed.
+        /// Aligns EllipticVLS with the selected engine: disables Enable for Prescience's custom engine,
+        /// or re-enables EllipticVLS and applies the Work / Default profile settings (LockScreenTimeout,
+        /// DimDuration, EnableWithExternalMonitor). Restarts EllipticVLS only when a value changed.
         /// Requires Administrator privileges.
         /// </summary>
         public static bool SyncVlsEngineState(bool useDefaultEngine)
@@ -370,6 +404,21 @@ namespace Prescience
             WriteDwordBoth(@"UserSettings\PluggedIn", "Enable", desired);
             WriteDwordBoth(@"UserSettings\OnBattery", "Enable", desired);
 
+            if (useDefaultEngine)
+            {
+                int targetLock;
+                int targetDim;
+                int targetExt;
+                GetTargetVlsSettings(out targetLock, out targetDim, out targetExt);
+
+                WriteDwordBoth(@"UserSettings\PluggedIn", "LockScreenTimeout", targetLock);
+                WriteDwordBoth(@"UserSettings\OnBattery", "LockScreenTimeout", targetLock);
+                WriteDwordBoth(@"SystemSettings\PluggedIn", "DimDuration", targetDim);
+                WriteDwordBoth(@"SystemSettings\OnBattery", "DimDuration", targetDim);
+                WriteDwordBoth(@"UserSettings\PluggedIn", "EnableWithExternalMonitor", targetExt);
+                WriteDwordBoth(@"UserSettings\OnBattery", "EnableWithExternalMonitor", targetExt);
+            }
+
             using (RegistryKey hklm = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
             using (RegistryKey key = hklm.CreateSubKey(ProfileStore.PrescienceKey))
             {
@@ -378,6 +427,11 @@ namespace Prescience
 
             RestartVlsService();
             return true;
+        }
+
+        private static int Clamp(int value, int min, int max)
+        {
+            return value < min ? min : (value > max ? max : value);
         }
 
         private static void RestartVlsService()

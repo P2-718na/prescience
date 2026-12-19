@@ -363,7 +363,9 @@ namespace Prescience.Config
             {
                 if (ctrl != null && ctrl.GrpTimings != null)
                 {
-                    ctrl.GrpTimings.Enabled = customEnabled;
+                    // When using the default ThinkPad engine, the Work / Default profile's timings and
+                    // external-monitor setting are applied directly to EllipticVLS; only At Home is unused.
+                    ctrl.GrpTimings.Enabled = customEnabled || ctrl.Kind == ProfileKind.Default;
                 }
             }
         }
@@ -474,12 +476,12 @@ namespace Prescience.Config
                 {
                     _btnSaveAll.Enabled = false;
                     SetStatus(useThinkPadEngine
-                        ? "Saved profiles; re-enabling default ThinkPad presence engine..."
+                        ? "Saved profiles; applying Work / Default settings to ThinkPad engine..."
                         : "Saved profiles; disabling default ThinkPad presence engine...");
                     ThreadPool.QueueUserWorkItem(delegate
                     {
                         string statusMsg = useThinkPadEngine
-                            ? "Saved all profiles and re-enabled default ThinkPad presence engine."
+                            ? "Saved all profiles and applied Work / Default settings to ThinkPad engine."
                             : "Saved all profiles and disabled default ThinkPad presence engine.";
                         try
                         {
