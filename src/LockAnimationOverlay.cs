@@ -14,9 +14,11 @@ namespace Prescience.Daemon
     internal sealed class LockAnimationOverlay : IDisposable
     {
         private const int CanvasSize = 340;
-        private const int DurationMs = 520;
+        private const int DurationMs = 560;
+        private const int HoldFadeInMs = 350;
         private const int FrameIntervalMs = 16; // ~60 fps
         private const double MaxBackdropOpacity = 1.0;
+        private const double WarningBackdropOpacity = 0.50;
 
         private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TRANSPARENT = 0x00000020;
@@ -130,8 +132,6 @@ namespace Prescience.Daemon
             }
         }
 
-        private const double OpenHoldT = 0.25;
-
         private readonly List<BackdropForm> _backdrops = new List<BackdropForm>();
         private readonly LayeredWindow _window;
         private readonly System.Windows.Forms.Timer _timer;
@@ -141,6 +141,7 @@ namespace Prescience.Daemon
         private bool _holdOpen;
         private bool _completed;
         private double _lastBackdropOpacity = -1.0;
+        private double _closeStartBackdropOpacity = WarningBackdropOpacity;
         private bool _disposed;
 
         /// <summary>
@@ -199,6 +200,7 @@ namespace Prescience.Daemon
                 return;
             }
             _holdOpen = false;
+            _closeStartBackdropOpacity = _lastBackdropOpacity >= 0.0 ? _lastBackdropOpacity : WarningBackdropOpacity;
             _startedAt = DateTime.UtcNow - TimeSpan.FromMilliseconds(DurationMs * 0.34);
             if (!_timer.Enabled)
             {
@@ -213,13 +215,22 @@ namespace Prescience.Daemon
                 return;
             }
 
-            double t = (DateTime.UtcNow - _startedAt).TotalMilliseconds / DurationMs;
-            if (_holdOpen && t >= OpenHoldT)
+            if (_holdOpen)
             {
-                RenderFrame(OpenHoldT);
-                _timer.Stop();
+                double holdT = (DateTime.UtcNow - _startedAt).TotalMilliseconds / HoldFadeInMs;
+                if (holdT >= 1.0)
+                {
+                    RenderHoldFrame(1.0);
+                    _timer.Stop();
+                }
+                else
+                {
+                    RenderHoldFrame(holdT);
+                }
                 return;
             }
+
+            double t = (DateTime.UtcNow - _startedAt).TotalMilliseconds / DurationMs;
 
             if (t >= 1.0)
             {
@@ -247,13 +258,14 @@ namespace Prescience.Daemon
             RenderFrame(t);
         }
 
+        private void RenderHoldFrame(double holdT)
+        {
+            float u = EaseOutCubic((float)Math.Max(0.0, Math.Min(1.0, holdT)));
+            RenderPose(u, 0.88f + 0.12f * u, 1.0f, 1.0f, WarningBackdropOpacity * u);
+        }
+
         private void RenderFrame(double t)
         {
-            if (_disposed || _window.Handle == IntPtr.Zero)
-            {
-                return;
-            }
-
             float globalAlpha;
             float scale;
             float openness;
@@ -262,29 +274,29 @@ namespace Prescience.Daemon
 
             if (t < 0.22)
             {
-                // Phase 1: gentle fade + scale in with eye open.
+                // Phase 1: gentle fade + scale in with eye open (0% -> 50% backdrop).
                 float u = EaseOutCubic((float)(t / 0.22));
                 globalAlpha = u;
                 scale = 0.88f + 0.12f * u;
                 openness = 1.0f;
-                backdropOpacity = MaxBackdropOpacity * 0.45 * u;
+                backdropOpacity = WarningBackdropOpacity * u;
             }
             else if (t < 0.34)
             {
-                // Phase 2: brief beat so the logo reads clearly.
+                // Phase 2: brief beat so the logo reads clearly at 50% backdrop.
                 globalAlpha = 1.0f;
                 scale = 1.0f;
                 openness = 1.0f;
-                backdropOpacity = MaxBackdropOpacity * 0.45;
+                backdropOpacity = WarningBackdropOpacity;
             }
             else if (t < 0.88)
             {
-                // Phase 3: fold shut like an eyelid closing while dimming further.
+                // Phase 3: fold shut like an eyelid closing while dimming the remaining 50% -> 100%.
                 float u = EaseInOutCubic((float)((t - 0.34) / 0.54));
                 globalAlpha = 1.0f;
                 scale = 1.0f + 0.04f * (float)Math.Sin(u * Math.PI);
                 openness = 1.0f - u;
-                backdropOpacity = MaxBackdropOpacity * (0.45 + 0.55 * u);
+                backdropOpacity = _closeStartBackdropOpacity + (MaxBackdropOpacity - _closeStartBackdropOpacity) * u;
             }
             else
             {
@@ -295,6 +307,16 @@ namespace Prescience.Daemon
                 openness = 0.0f;
                 lineFade = 1.0f - u;
                 backdropOpacity = MaxBackdropOpacity;
+            }
+
+            RenderPose(globalAlpha, scale, openness, lineFade, backdropOpacity);
+        }
+
+        private void RenderPose(float globalAlpha, float scale, float openness, float lineFade, double backdropOpacity)
+        {
+            if (_disposed || _window.Handle == IntPtr.Zero)
+            {
+                return;
             }
 
             UpdateBackdrop(backdropOpacity);
